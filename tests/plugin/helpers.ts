@@ -24,6 +24,7 @@ export function config(overrides: Partial<PluginConfig> = {}): PluginConfig {
     allowWrites: false,
     allowLocalHandoffs: false,
     allowSend: false,
+    allowDrafts: false,
     sendFromAlias: undefined,
     maxAttachmentInputBytes: 15 * 1024 * 1024,
     maxExtractedChars: 200_000,

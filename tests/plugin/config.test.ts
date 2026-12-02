@@ -265,6 +265,27 @@ describe('expansion config fields', () => {
     ).toThrow(/Invalid Outlook plugin configuration/);
   });
 
+  it('keeps the draft-only gate off by default and enables it only from PLUGIN_ALLOW_DRAFTS', () => {
+    delete process.env.PLUGIN_ALLOW_DRAFTS;
+    expect(loadPluginConfig(writeConfig(validConfig())).allowDrafts).toBe(false);
+    process.env.PLUGIN_ALLOW_DRAFTS = 'true';
+    try {
+      expect(loadPluginConfig(writeConfig(validConfig())).allowDrafts).toBe(true);
+      process.env.PLUGIN_ALLOW_DRAFTS = 'enabled';
+      expect(() => loadPluginConfig(writeConfig(validConfig()))).toThrow(
+        /PLUGIN_ALLOW_DRAFTS must be a boolean value/
+      );
+    } finally {
+      delete process.env.PLUGIN_ALLOW_DRAFTS;
+    }
+  });
+
+  it('rejects allowDrafts in the private JSON (environment-only gate)', () => {
+    expect(() => loadPluginConfig(writeConfig(validConfig({ allowDrafts: true })))).toThrow(
+      /Invalid Outlook plugin configuration/
+    );
+  });
+
   it('lets PLUGIN_ALLOW_WRITES=true override the file value', () => {
     process.env.PLUGIN_ALLOW_WRITES = 'true';
     try {

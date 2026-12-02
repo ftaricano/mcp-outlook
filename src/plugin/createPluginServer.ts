@@ -12,6 +12,7 @@ import {
   copyMessagesSchema,
   createAttachmentHandoffSchema,
   createDraftSchema,
+  createDraftOnlySchema,
   sendEmailSchema,
   downloadAttachmentsSchema,
   getAttachmentContentSchema,
@@ -978,6 +979,31 @@ export function createOutlookPluginServer(
             body,
             attachmentPaths,
           });
+          return {
+            content: [{ type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` }],
+            structuredContent: result,
+          };
+        } catch {
+          return toolError('Draft creation failed or the mailbox alias is not allowed.');
+        }
+      }
+    );
+  }
+
+  if (config.allowDrafts && !config.allowWrites) {
+    // Draft-only gate: the one additive write, with no attachment paths (no disk reads).
+    server.registerTool(
+      'create_draft',
+      {
+        title: 'Create an Outlook draft',
+        description:
+          'Create a draft message in an allowed mailbox. Never sends the message; a person reviews and sends it from Outlook.',
+        inputSchema: createDraftOnlySchema,
+        annotations: ADDITIVE_WRITE_ANNOTATIONS,
+      },
+      async ({ mailbox, to, cc, bcc, subject, body }) => {
+        try {
+          const result = await service.createDraftMessage(mailbox, { to, cc, bcc, subject, body });
           return {
             content: [{ type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` }],
             structuredContent: result,

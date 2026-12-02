@@ -257,6 +257,9 @@ export const createDraftSchema = z
   })
   .strict();
 
+/** `create_draft` for the draft-only gate: no `attachmentPaths`, so no filesystem access. */
+export const createDraftOnlySchema = createDraftSchema.omit({ attachmentPaths: true }).strict();
+
 export type PluginSearchCriteria = z.output<typeof searchCriteriaSchema>;
 export type SearchMailboxInput = z.output<typeof searchMailboxSchema>;
 export type SearchMailboxesInput = z.output<typeof searchMailboxesSchema>;

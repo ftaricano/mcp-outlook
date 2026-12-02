@@ -138,6 +138,11 @@ export interface PluginConfig {
   readonly allowWrites: boolean;
   readonly allowLocalHandoffs: boolean;
   readonly allowSend: boolean;
+  /**
+   * Registers only `create_draft`, without `attachmentPaths` (no filesystem reads),
+   * independently of `allowWrites`. Environment-only (`PLUGIN_ALLOW_DRAFTS`), default off.
+   */
+  readonly allowDrafts: boolean;
   readonly sendFromAlias: string | undefined;
   readonly maxAttachmentInputBytes: number;
   readonly maxExtractedChars: number;
@@ -355,6 +360,11 @@ export function loadPluginConfig(configPath?: string): PluginConfig {
     false
   );
   const allowSend = resolveBooleanEnv('PLUGIN_ALLOW_SEND', process.env.PLUGIN_ALLOW_SEND, false);
+  const allowDrafts = resolveBooleanEnv(
+    'PLUGIN_ALLOW_DRAFTS',
+    process.env.PLUGIN_ALLOW_DRAFTS,
+    false
+  );
   const sendFromAlias = allowSend ? resolveSendFromAlias(mailboxes) : undefined;
   const searchMemoryPath =
     process.env.PLUGIN_SEARCH_MEMORY_PATH?.trim() || parsed.data.searchMemoryPath;
@@ -371,6 +381,7 @@ export function loadPluginConfig(configPath?: string): PluginConfig {
     allowWrites,
     allowLocalHandoffs,
     allowSend,
+    allowDrafts,
     sendFromAlias,
     maxAttachmentInputBytes: parsed.data.maxAttachmentInputBytes,
     maxExtractedChars: parsed.data.maxExtractedChars,

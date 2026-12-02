@@ -399,6 +399,45 @@ describe('createOutlookPluginServer', () => {
       }
     });
 
+    it('registers only create_draft, without attachmentPaths, with the draft-only gate', async () => {
+      const { client } = await connect(createServer({ allowWrites: false, allowDrafts: true }));
+      const { tools } = await client.listTools();
+      const names = tools.map((tool) => tool.name);
+      expect(names).toHaveLength(13);
+      expect(names).toContain('create_draft');
+      for (const name of [
+        'download_attachments',
+        'move_messages',
+        'copy_messages',
+        'mark_messages',
+        'send_email',
+      ]) {
+        expect(names).not.toContain(name);
+      }
+      const draft = tools.find((tool) => tool.name === 'create_draft');
+      expect(Object.keys(draft?.inputSchema.properties ?? {})).not.toContain('attachmentPaths');
+      expect(draft?.annotations?.destructiveHint).toBe(false);
+
+      const refused = await client.callTool({
+        name: 'create_draft',
+        arguments: {
+          mailbox: 'finance',
+          to: ['a@example.com'],
+          subject: 's',
+          body: 'b',
+          attachmentPaths: ['/etc/passwd'],
+        },
+      });
+      expect(refused.isError).toBe(true);
+    });
+
+    it('keeps one create_draft (the full one) when writes and drafts are both on', async () => {
+      const { client } = await connect(createServer({ allowWrites: true, allowDrafts: true }));
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      expect(names).toHaveLength(17);
+      expect(names.filter((name) => name === 'create_draft')).toHaveLength(1);
+    });
+
     it('composes the handoff and mailbox-write gates independently', async () => {
       const handoffsOnly = await connect(
         createServer({ allowWrites: false, allowLocalHandoffs: true })

@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Draft-only gate `PLUGIN_ALLOW_DRAFTS`: registers just `create_draft` without `attachmentPaths`
+  (no filesystem reads), independent of `PLUGIN_ALLOW_WRITES`. Over loopback HTTP it also needs
+  `OUTLOOK_HTTP_ALLOW_DRAFTS=true`; every other effectful tool stays off over HTTP.
 - Strict optional `send_email.noRetry` disables retries and redirects for one send request;
   the CLI verifies the effective server schema before opting in.
 - Offline `outlook capabilities --output=json` reports built installation identity and the
