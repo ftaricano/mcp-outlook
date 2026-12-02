@@ -70,6 +70,8 @@ Four required values feed both the server and the CLI:
 | `PLUGIN_SEARCH_MEMORY_PATH` | no | Private YAML path overriding `searchMemoryPath` in the plugin JSON. |
 | `PLUGIN_ALLOW_WRITES` | no | `false` forces mailbox writes off; `true` enables the 5 mailbox-write tools. Unset/empty delegates to private JSON; any other value fails startup. |
 | `PLUGIN_ALLOW_LOCAL_HANDOFFS` | no | Explicit opt-in for the 2 local attachment-handoff tools. Defaults to `false`; any unrecognized value fails startup. |
+| `PLUGIN_ALLOW_DRAFTS` | no | Draft-only gate: registers just `create_draft`, **without** `attachmentPaths` (no filesystem reads), independently of `PLUGIN_ALLOW_WRITES`. Environment-only, defaults to `false`; any unrecognized value fails startup. Requires application `Mail.ReadWrite`. With `PLUGIN_ALLOW_WRITES=true` the full `create_draft` is used instead. |
+| `OUTLOOK_HTTP_ALLOW_DRAFTS` | no | Keeps the draft-only gate over loopback HTTP (which is otherwise read-only). Needs `PLUGIN_ALLOW_DRAFTS=true` too. Mailbox writes, handoffs and sending stay off over HTTP regardless. |
 
 Resolution order (first hit wins): `process.env` → `<repo>/.env` (if present) → **macOS Keychain** (`security find-generic-password -s "<prefix>::<VARIABLE>" -a "$USER"`). On macOS, the default prefix is `mcp-outlook`; set `OUTLOOK_KEYCHAIN_PREFIX` if you want a different namespace.
 

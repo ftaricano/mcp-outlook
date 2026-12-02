@@ -8,7 +8,8 @@ MCP server exposing Microsoft Graph email operations as 40 tools over stdio, plu
 `outlook` CLI wrapper. A separate multi-mailbox plugin supports allowlisted search, reading, and
 bounded attachment access over stdio and loopback Streamable HTTP. It exposes twelve read-only tools
 by default, two local handoff tools only when that separate gate is enabled, five additional
-non-delete tools only when mailbox writes are explicitly enabled, and one send tool only when a
+non-delete tools only when mailbox writes are explicitly enabled, one draft-only `create_draft` (no attachment paths) when
+`PLUGIN_ALLOW_DRAFTS` is on, and one send tool only when a
 third gate is enabled and a sending mailbox is pinned by configuration.
 Auth is Azure AD client-credentials (no user login). The original server remains single-mailbox
 per process; plugin services pin mailbox identity per instance.

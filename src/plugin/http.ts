@@ -31,6 +31,12 @@ export interface OutlookHttpOptions {
    * mailboxes. The entrypoint sets it only from `OUTLOOK_HTTP_ALLOW_NO_AUTH=true`.
    */
   readonly allowUnauthenticated?: boolean;
+  /**
+   * Keep the draft-only gate (`create_draft` without attachment paths) over HTTP. Off by
+   * default; it also needs `PLUGIN_ALLOW_DRAFTS=true`. The entrypoint sets it only from
+   * `OUTLOOK_HTTP_ALLOW_DRAFTS=true`. Mailbox writes, handoffs and sending stay off over HTTP.
+   */
+  readonly allowDrafts?: boolean;
   readonly version?: string;
 }
 
@@ -51,9 +57,10 @@ export class HttpConfigError extends Error {
   }
 }
 
-function createHttpReadOnlyConfig(config: PluginConfig): PluginConfig {
+function createHttpReadOnlyConfig(config: PluginConfig, allowDrafts: boolean): PluginConfig {
   return Object.freeze({
     ...config,
+    allowDrafts: allowDrafts && config.allowDrafts,
     allowLocalHandoffs: false,
     allowWrites: false,
     allowSend: false,
@@ -145,7 +152,7 @@ export function createOutlookHttpApp(
     );
   }
 
-  const httpConfig = createHttpReadOnlyConfig(dependencies.config);
+  const httpConfig = createHttpReadOnlyConfig(dependencies.config, options.allowDrafts === true);
   const app = express();
   app.disable('x-powered-by');
   app.use(localhostHostValidation());
@@ -241,10 +248,20 @@ async function main(): Promise<void> {
   } catch {
     throw new HttpConfigError('OUTLOOK_HTTP_ALLOW_NO_AUTH must be a boolean value');
   }
+  let allowDrafts: boolean;
+  try {
+    allowDrafts = resolveBooleanEnv(
+      'OUTLOOK_HTTP_ALLOW_DRAFTS',
+      process.env.OUTLOOK_HTTP_ALLOW_DRAFTS,
+      false
+    );
+  } catch {
+    throw new HttpConfigError('OUTLOOK_HTTP_ALLOW_DRAFTS must be a boolean value');
+  }
 
   await startOutlookHttpServer(
     { service: runtime.service, config: runtime.config },
-    { host, port, bearerToken, allowUnauthenticated, version: env.MCP_SERVER_VERSION }
+    { host, port, bearerToken, allowUnauthenticated, allowDrafts, version: env.MCP_SERVER_VERSION }
   );
   if (!bearerToken) {
     process.stderr.write(

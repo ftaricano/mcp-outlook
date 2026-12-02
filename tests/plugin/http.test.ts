@@ -31,7 +31,10 @@ const HTTP_READ_ONLY_TOOLS = [
 
 function dependencies(
   overrides: Partial<
-    Pick<PluginConfig, 'allowLocalHandoffs' | 'allowSend' | 'allowWrites' | 'sendFromAlias'>
+    Pick<
+      PluginConfig,
+      'allowLocalHandoffs' | 'allowSend' | 'allowWrites' | 'allowDrafts' | 'sendFromAlias'
+    >
   > = {}
 ) {
   const mailbox = { alias: 'finance', address: 'finance@example.com' } as const;
@@ -45,6 +48,7 @@ function dependencies(
     allowWrites: false,
     allowLocalHandoffs: false,
     allowSend: false,
+    allowDrafts: false,
     sendFromAlias: undefined,
     maxAttachmentInputBytes: 15 * 1024 * 1024,
     maxExtractedChars: 200_000,
@@ -256,5 +260,42 @@ describe('Outlook plugin HTTP server', () => {
     expect(hostile.config.allowLocalHandoffs).toBe(true);
     expect(hostile.config.allowSend).toBe(true);
     expect(hostile.config.allowWrites).toBe(true);
+  });
+
+  it('exposes create_draft over HTTP only with both draft opt-ins', async () => {
+    const listOver = async (deps: ReturnType<typeof dependencies>, allowDrafts?: boolean) => {
+      const server = await startOutlookHttpServer(deps, {
+        host: '127.0.0.1',
+        port: 0,
+        bearerToken: 'test-token',
+        allowDrafts,
+      });
+      servers.push(server);
+      const port = (server.address() as AddressInfo).port;
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+        requestInit: { headers: { Authorization: 'Bearer test-token' } },
+      });
+      const client = new Client({ name: 'http-drafts-test-client', version: '1.0.0' });
+      await client.connect(transport);
+      const { tools } = await client.listTools();
+      await client.close();
+      return tools.map((tool) => tool.name).sort();
+    };
+
+    expect(await listOver(dependencies({ allowDrafts: true }))).toEqual(HTTP_READ_ONLY_TOOLS);
+    expect(await listOver(dependencies({ allowDrafts: false }), true)).toEqual(
+      HTTP_READ_ONLY_TOOLS
+    );
+    expect(
+      await listOver(
+        dependencies({
+          allowDrafts: true,
+          allowWrites: true,
+          allowSend: true,
+          sendFromAlias: 'finance',
+        }),
+        true
+      )
+    ).toEqual([...HTTP_READ_ONLY_TOOLS, 'create_draft'].sort());
   });
 });
