@@ -165,22 +165,7 @@ export class EmailHandler extends BaseHandler {
       }
     }
 
-    const enhancedOptions = args.useTemplate
-      ? {
-          useTemplate: true,
-          templateOptions: {
-            theme: args.templateTheme || 'professional',
-            showHeader: !!args.companyName || !!args.logoUrl,
-            showFooter: true,
-            companyName: args.companyName,
-            logoUrl: args.logoUrl,
-          },
-          emailContent: {
-            title: args.emailTitle,
-            signature: args.signature,
-          },
-        }
-      : undefined;
+    const enhancedOptions = this.draftTemplateOptions(args);
 
     try {
       const result = await this.emailService.createDraft(
@@ -214,6 +199,58 @@ export class EmailHandler extends BaseHandler {
       );
     } catch (error) {
       return this.formatError('Erro ao criar rascunho', error);
+    }
+  }
+
+  private draftTemplateOptions(args: any) {
+    return args.useTemplate
+      ? {
+          useTemplate: true,
+          templateOptions: {
+            theme: args.templateTheme || 'professional',
+            showHeader: !!args.companyName || !!args.logoUrl,
+            showFooter: true,
+            companyName: args.companyName,
+            logoUrl: args.logoUrl,
+          },
+          emailContent: {
+            title: args.emailTitle,
+            signature: args.signature,
+          },
+        }
+      : undefined;
+  }
+
+  /**
+   * Handler for creating a reply draft in the original conversation (no send).
+   */
+  async handleCreateReplyDraft(args: any): Promise<HandlerResult> {
+    try {
+      const result = await this.emailService.createReplyDraft(
+        args.emailId,
+        args.body,
+        args.replyAll,
+        this.draftTemplateOptions(args)
+      );
+
+      return this.formatStructuredSuccess(
+        `📝 Rascunho de resposta criado (nada foi enviado).\n\n` +
+          `Para: ${result.to.join(', ')}\n` +
+          (result.cc.length ? `CC: ${result.cc.join(', ')}\n` : '') +
+          `ID: ${result.draftId}\n` +
+          `Conversa: ${result.conversationId ?? '-'}\n` +
+          (result.webLink ? `Link: ${result.webLink}\n` : '') +
+          `\n💡 Confira os destinatários e envie pelo Outlook.`,
+        {
+          draftId: result.draftId,
+          webLink: result.webLink,
+          conversationId: result.conversationId,
+          to: result.to,
+          cc: result.cc,
+        }
+      );
+    } catch (error) {
+      return this.formatError('Erro ao criar rascunho de resposta', error);
     }
   }
 

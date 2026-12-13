@@ -4,12 +4,12 @@ Guidance for agents working **on this repo**. End-user docs (tool catalog, setup
 
 ## What this is
 
-MCP server exposing Microsoft Graph email operations as 40 tools over stdio, plus a standalone
+MCP server exposing Microsoft Graph email operations as 41 tools over stdio, plus a standalone
 `outlook` CLI wrapper. A separate multi-mailbox plugin supports allowlisted search, reading, and
 bounded attachment access over stdio and loopback Streamable HTTP. It exposes twelve read-only tools
-by default, two local handoff tools only when that separate gate is enabled, five additional
-non-delete tools only when mailbox writes are explicitly enabled, one draft-only `create_draft` (no attachment paths) when
-`PLUGIN_ALLOW_DRAFTS` is on, and one send tool only when a
+by default, two local handoff tools only when that separate gate is enabled, six additional
+non-delete tools only when mailbox writes are explicitly enabled, the draft-only pair `create_draft` (no attachment paths) and
+`create_reply_draft` when `PLUGIN_ALLOW_DRAFTS` is on, and one send tool only when a
 third gate is enabled and a sending mailbox is pinned by configuration.
 Auth is Azure AD client-credentials (no user login). The original server remains single-mailbox
 per process; plugin services pin mailbox identity per instance.
@@ -64,17 +64,17 @@ Handler domains: `Email`, `Attachment`, `Hybrid` (large-file), `Folder`, `Search
 
 These are enforced by CI or by design. Don't regress them.
 
-1. **Two fixed catalog families.** The original server exposes exactly 40 tools and
+1. **Two fixed catalog families.** The original server exposes exactly 41 tools and
    `scripts/smoke-test.js` enforces that count. The plugin exposes exactly twelve physically
-   read-only tools by default, two independently gated local handoff tools, and five additional
+   read-only tools by default, two independently gated local handoff tools, and six additional
    mailbox-write tools
-   (move/copy/mark/download/create_draft) when writes are enabled — via the plugin.json
+   (move/copy/mark/download/create_draft/create_reply_draft) when writes are enabled — via the plugin.json
    `allowWrites` field, or via env `PLUGIN_ALLOW_WRITES=true`. The env is the authority:
    `PLUGIN_ALLOW_WRITES=false` forces writes off regardless of what the file says; only when
    the env var is absent or empty does the file's `allowWrites` field decide (default `false`).
    Local handoffs are absent unless `PLUGIN_ALLOW_LOCAL_HANDOFFS=true`; there is no config-file
-   fallback. `scripts/plugin-smoke-test.js` enforces the full gate matrix: 12 / 14 / 17 / 19 without
-   sending, and 13 / 15 / 18 / 20 with it. **Every delete operation is impossible by
+   fallback. `scripts/plugin-smoke-test.js` enforces the full gate matrix: 12 / 14 / 18 / 20 without
+   sending, and 13 / 15 / 19 / 21 with it. **Every delete operation is impossible by
    construction** — no dispatch branch exists for one in the plugin, at any gate combination.
    **Sending is a third, independent gate** (`PLUGIN_ALLOW_SEND=true`) exposing exactly one tool.
    No fallback to the plugin's JSON config — `strictObject` rejects the key outright — but it is
@@ -110,9 +110,9 @@ These are enforced by CI or by design. Don't regress them.
    plugin configuration or environment gates. The stdio entrypoint retains its
    independent gates.
 12. **Graph permissions follow the exposed catalog.** The default twelve-tool plugin requires only
-    application `Mail.Read`. Enabling its five write tools requires `Mail.ReadWrite`. Enabling its
+    application `Mail.Read`. Enabling its six write tools requires `Mail.ReadWrite`. Enabling its
     send gate requires `Mail.Send` — the one case where the plugin needs it; leave that gate off
-    and the plugin never does. The original 40-tool server requires `Mail.ReadWrite` and needs `Mail.Send` only
+    and the plugin never does. The original 41-tool server requires `Mail.ReadWrite` and needs `Mail.Send` only
     for `send_email` and `reply_to_email`.
 13. **Plugin downloads have aggregate budgets.** `download_attachments` applies both
     `maxBatchSize` and `maxDownloadBatchBytes` whether `attachmentIds` is supplied or omitted.
@@ -130,7 +130,8 @@ These are enforced by CI or by design. Don't regress them.
     checks `to`/`cc`/`bcc` together, matches the exact domain after `@` (a subdomain does not
     inherit its parent), and makes `reply_to_email` refuse outright — a reply's recipients come
     from the original message, i.e. from the untrusted content the allowlist exists to contain.
-    `create_draft` is deliberately outside both gates. Any new outbound call site must pass them —
+    `create_draft` and `create_reply_draft` are deliberately outside both gates: neither sends.
+    A reply draft's recipients come from the original message, so they are returned to the caller. Any new outbound call site must pass them —
     `tests/security/outboundCallSites.test.ts` fails if an outbound Graph route appears outside
     `EmailService`, or if their number changes. The plugin's `send_email` reaches the wire through
     that same `EmailService.sendEmail`, so it inherits this gate rather than bypassing it.

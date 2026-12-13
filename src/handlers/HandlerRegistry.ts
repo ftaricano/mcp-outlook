@@ -56,6 +56,8 @@ export class HandlerRegistry {
         return this.emailHandler.handleSendEmail(validated);
       case 'create_draft':
         return this.emailHandler.handleCreateDraft(validated);
+      case 'create_reply_draft':
+        return this.emailHandler.handleCreateReplyDraft(validated);
       case 'reply_to_email':
         return this.emailHandler.handleReplyToEmail(validated);
       case 'mark_as_read':

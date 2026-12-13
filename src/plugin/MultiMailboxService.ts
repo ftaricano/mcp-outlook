@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ReplyDraftIncompleteError } from '../services/emailService.js';
 import type { Message } from '@microsoft/microsoft-graph-types';
 import type { AdvancedSearchOptions, EmailService } from '../services/emailService.js';
 import type { ReliableSearchResult, SearchStatus } from '../services/reliableSearch.js';
@@ -47,6 +48,7 @@ export type MailboxEmailService = Pick<
   | 'batchMarkAsRead'
   | 'batchMarkAsUnread'
   | 'createDraft'
+  | 'createReplyDraft'
   | 'encodeFileForAttachment'
 >;
 
@@ -1783,6 +1785,32 @@ export class MultiMailboxService {
       // from "Graph refused the draft".
       if (error instanceof MailboxOperationError) throw error;
       throw new MailboxOperationError('draft creation');
+    }
+  }
+
+  async createReplyDraftMessage(
+    alias: string,
+    reply: { messageId: string; body: string; replyAll?: boolean }
+  ): Promise<{
+    mailbox: string;
+    draftId: string;
+    webLink?: string;
+    conversationId?: string;
+    to: string[];
+    cc: string[];
+  }> {
+    const mailbox = this.resolveMailbox(alias);
+    const emailService = this.createEmailService(mailbox.address);
+    try {
+      const { draftId, webLink, conversationId, to, cc } = await emailService.createReplyDraft(
+        reply.messageId,
+        reply.body,
+        reply.replyAll
+      );
+      return { mailbox: mailbox.alias, draftId, webLink, conversationId, to, cc };
+    } catch (error) {
+      if (error instanceof ReplyDraftIncompleteError) throw error;
+      throw new MailboxOperationError('reply draft creation');
     }
   }
 

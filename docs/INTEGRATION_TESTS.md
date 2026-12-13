@@ -34,6 +34,7 @@ Tick each box after manual execution. Attach the log line you saw (or record it 
 - [ ] `send_email` with `useTemplate: true, templateTheme: 'corporate'` — HTML template rendered.
 - [ ] `send_email` with 1 MB base64 PDF attachment — attachment non-zero, file opens.
 - [ ] `reply_to_email` — threading preserved.
+- [ ] `create_reply_draft` (with and without `replyAll`) — draft in the same conversation, quoted history and inline images intact, nothing sent.
 - [ ] `mark_as_read` / `mark_as_unread` round-trip visible in Outlook.
 - [ ] `delete_email` moves to Deleted Items; passing `permanent:true` (where supported) purges.
 - [ ] `summarize_email` returns priority/category/sentiment.

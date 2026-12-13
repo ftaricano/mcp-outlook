@@ -73,6 +73,7 @@ export function stubEmailService(
     'batchMarkAsRead',
     'batchMarkAsUnread',
     'createDraft',
+    'createReplyDraft',
     'encodeFileForAttachment',
   ];
   const base = Object.fromEntries(

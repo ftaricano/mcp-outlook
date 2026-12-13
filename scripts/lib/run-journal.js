@@ -11,6 +11,7 @@ const SAFE_COMMANDS = new Set([
   'send_email',
   'create_draft',
   'reply_to_email',
+  'create_reply_draft',
   'mark_as_read',
   'mark_as_unread',
   'delete_email',
