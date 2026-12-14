@@ -4,6 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 
 let root: string;
 beforeEach(() => {
@@ -70,7 +71,12 @@ describe('offline built-installation capabilities', () => {
       'graphSdkSha256',
     ])
       expect(data.installation[name]).toMatch(/^[a-f0-9]{64}$/);
-    expect(data.installation.graphSdkVersion).toBe('3.0.7');
+    const sdkPackage = createRequire(resolve('package.json')).resolve(
+      '@microsoft/microsoft-graph-client/package.json'
+    );
+    expect(data.installation.graphSdkVersion).toBe(
+      JSON.parse(readFileSync(sdkPackage, 'utf8')).version
+    );
   });
   it('keeps a package without an npm-excluded lock usable and declares null provenance', () => {
     rmSync(resolve(root, 'package-lock.json'));
