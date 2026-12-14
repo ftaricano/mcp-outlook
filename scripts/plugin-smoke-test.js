@@ -28,6 +28,7 @@ const WRITE_TOOLS = [
   'copy_messages',
   'mark_messages',
   'create_draft',
+  'create_reply_draft',
 ];
 const HANDOFF_TOOLS = ['create_attachment_handoff', 'get_attachment_handoff'];
 const SEND_TOOLS = ['send_email'];

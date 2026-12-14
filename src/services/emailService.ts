@@ -27,6 +27,7 @@ import {
   GraphPaginationResult,
   validateGraphNextLink,
 } from './graphPagination.js';
+import { bodyFragment, prependToReplyBody } from '../utils/replyDraftBody.js';
 import { ReliableSearchResult, runReliableTextSearch, SearchStatus } from './reliableSearch.js';
 import { SavedSearchStore } from './savedSearchStore.js';
 
@@ -85,6 +86,20 @@ export interface EmailSummaryData {
   date: string;
   body: string;
   attachments?: string[];
+}
+
+/** The reply draft exists in the mailbox, but the new text did not get into it. */
+export class ReplyDraftIncompleteError extends Error {
+  constructor(
+    readonly draftId: string,
+    reason: string
+  ) {
+    super(
+      `Rascunho de resposta criado SEM o texto novo (id ${draftId}). ` +
+        `Confira a pasta Rascunhos antes de tentar de novo. Causa: ${reason}`
+    );
+    this.name = 'ReplyDraftIncompleteError';
+  }
 }
 
 export class EmailService {
@@ -627,6 +642,96 @@ export class EmailService {
       console.error('❌ Erro ao criar rascunho:', errorMsg);
       throw new Error(`Falha ao criar rascunho: ${errorMsg}`);
     }
+  }
+
+  /**
+   * Create a reply draft inside the original conversation. Never sends.
+   *
+   * Graph builds the draft (recipients, subject, quoted history) from an empty
+   * `createReply` request. `comment`/`message.body` are not used: the docs do
+   * not say the latter keeps the history, so the new text is PATCHed in above it.
+   *
+   * Like `createDraft`, this sits outside the sender and recipient gates. The
+   * recipients come from the original message, so they are returned for the
+   * caller to show before a person sends.
+   */
+  async createReplyDraft(
+    emailId: string,
+    body: string,
+    replyAll: boolean = false,
+    enhancedOptions?: EnhancedEmailOptions
+  ): Promise<{
+    success: boolean;
+    draftId: string;
+    webLink?: string;
+    conversationId?: string;
+    to: string[];
+    cc: string[];
+  }> {
+    const userEmail = this.targetUserEmail || 'me';
+    const root = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
+    let draft: Message;
+    try {
+      const action = replyAll ? 'createReplyAll' : 'createReply';
+      draft = await this.client.api(`${root}/${encodeGraphSegment(emailId)}/${action}`).post({});
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Erro desconhecido';
+      throw new Error(`Falha ao criar rascunho de resposta: ${errorMsg}`);
+    }
+
+    const draftId = draft?.id;
+    if (!draftId) {
+      throw new Error('Falha ao criar rascunho de resposta: o Graph não devolveu o id');
+    }
+
+    try {
+      const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
+      let history = draft.body;
+      if (typeof history?.content !== 'string') {
+        history = (await this.client.api(`${draftPath}?$select=body`).get())?.body;
+      }
+      // Without the history in hand, a PATCH would replace it.
+      if (typeof history?.content !== 'string') {
+        throw new Error('o Graph não devolveu o corpo do rascunho');
+      }
+
+      const addition = enhancedOptions?.useTemplate
+        ? bodyFragment(
+            emailTemplateEngine.formatNewEmail(
+              {
+                title: enhancedOptions.emailContent?.title,
+                body,
+                signature: enhancedOptions.emailContent?.signature,
+              },
+              enhancedOptions.templateOptions || {}
+            )
+          )
+        : body;
+
+      await this.client.api(draftPath).patch({
+        body: {
+          contentType: 'HTML',
+          content: prependToReplyBody(
+            { contentType: history.contentType, content: history.content },
+            addition
+          ),
+        },
+      });
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Erro desconhecido';
+      throw new ReplyDraftIncompleteError(draftId, errorMsg);
+    }
+
+    const addresses = (recipients: Message['toRecipients']): string[] =>
+      (recipients ?? []).flatMap((entry) => entry.emailAddress?.address ?? []);
+    return {
+      success: true,
+      draftId,
+      webLink: draft.webLink ?? undefined,
+      conversationId: draft.conversationId ?? undefined,
+      to: addresses(draft.toRecipients),
+      cc: addresses(draft.ccRecipients),
+    };
   }
 
   async replyToEmail(

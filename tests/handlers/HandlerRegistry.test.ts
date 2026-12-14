@@ -110,8 +110,8 @@ describe('HandlerRegistry.handleTool - empty required fields rejected at the gat
 });
 
 describe('HandlerRegistry.getToolSchemas (static)', () => {
-  it('exposes the 40-entry schema list', () => {
+  it('exposes the 41-entry schema list', () => {
     const schemas = HandlerRegistry.getToolSchemas();
-    expect(schemas.length).toBe(40);
+    expect(schemas.length).toBe(41);
   });
 });

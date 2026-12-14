@@ -4,8 +4,8 @@ import { getToolSchemas } from '../../src/schemas/jsonSchemaFromZod.js';
 describe('getToolSchemas', () => {
   const entries = getToolSchemas();
 
-  it('returns exactly 40 tool entries', () => {
-    expect(entries.length).toBe(40);
+  it('returns exactly 41 tool entries', () => {
+    expect(entries.length).toBe(41);
   });
 
   it('every entry has a non-empty name and description', () => {
@@ -65,6 +65,7 @@ describe('getToolSchemas', () => {
       'send_email',
       'create_draft',
       'reply_to_email',
+      'create_reply_draft',
       'mark_as_read',
       'mark_as_unread',
       'delete_email',

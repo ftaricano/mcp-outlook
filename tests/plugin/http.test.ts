@@ -296,6 +296,6 @@ describe('Outlook plugin HTTP server', () => {
         }),
         true
       )
-    ).toEqual([...HTTP_READ_ONLY_TOOLS, 'create_draft'].sort());
+    ).toEqual([...HTTP_READ_ONLY_TOOLS, 'create_draft', 'create_reply_draft'].sort());
   });
 });

@@ -10,6 +10,7 @@ const happyInputs: Record<string, unknown> = {
   send_email: { to: ['a@b.com'], subject: 'Hi', body: 'Body text' },
   create_draft: { to: ['a@b.com'], subject: 'Draft', body: 'Draft body' },
   reply_to_email: { emailId: 'abc123', body: 'Reply' },
+  create_reply_draft: { emailId: 'abc123', body: 'Reply' },
   mark_as_read: { emailId: 'abc123' },
   mark_as_unread: { emailId: 'abc123' },
   delete_email: { emailId: 'abc123' },
@@ -72,8 +73,8 @@ describe('validateToolInput - happy path', () => {
     });
   }
 
-  it('covers all 40 tools registered', () => {
-    expect(Object.keys(toolSchemas).length).toBe(40);
+  it('covers all 41 tools registered', () => {
+    expect(Object.keys(toolSchemas).length).toBe(41);
     // Every registered tool has a happy-path input.
     for (const toolName of Object.keys(toolSchemas)) {
       expect(happyInputs, `${toolName} missing happy input`).toHaveProperty(toolName);

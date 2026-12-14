@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Runtime validation schemas for all 40 MCP tool inputs.
+ * Runtime validation schemas for all 41 MCP tool inputs.
  *
  * These mirror the JSON Schema semantics that were previously declared inline
  * in HandlerRegistry.ts, while adding sensible runtime constraints (email
@@ -158,6 +158,15 @@ const createDraftSchema = z.object({
   cc: z.array(emailAddress).optional(),
   bcc: z.array(emailAddress).optional(),
   attachments: z.array(attachmentInput).max(50).optional(),
+  useTemplate: z.boolean().optional(),
+  templateTheme: templateTheme.optional(),
+  ...templateCustomizationShape,
+});
+
+const createReplyDraftSchema = z.object({
+  emailId: nonEmptyString,
+  body: nonEmptyString,
+  replyAll: z.boolean().optional(),
   useTemplate: z.boolean().optional(),
   templateTheme: templateTheme.optional(),
   ...templateCustomizationShape,
@@ -426,6 +435,7 @@ export const toolSchemas: Record<string, z.ZodTypeAny> = {
   send_email: sendEmailSchema,
   create_draft: createDraftSchema,
   reply_to_email: replyToEmailSchema,
+  create_reply_draft: createReplyDraftSchema,
   mark_as_read: markAsReadSchema,
   mark_as_unread: markAsUnreadSchema,
   delete_email: deleteEmailSchema,

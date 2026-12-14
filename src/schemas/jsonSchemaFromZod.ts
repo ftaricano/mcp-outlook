@@ -11,6 +11,9 @@ const toolDescriptions: Record<string, string> = {
   send_email: 'Envia um novo email com suporte a anexos e templates HTML',
   create_draft:
     'Cria um rascunho de email na pasta Rascunhos (apenas Mail.ReadWrite — não envia). Retorna o id do rascunho para revisão/envio posterior.',
+  create_reply_draft:
+    'Cria um rascunho de resposta no mesmo fio da conversa, com o histórico citado (não envia). ' +
+    'Retorna id, link, conversationId e destinatários para revisão antes do envio manual.',
   reply_to_email:
     'Responde a um email existente. Indisponível quando uma allowlist de domínio de ' +
     'destinatário está configurada: os destinatários de uma resposta vêm da mensagem original ' +

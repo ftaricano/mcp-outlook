@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOutlookPluginServer } from '../../src/plugin/createPluginServer.js';
@@ -312,8 +312,11 @@ async function connect(server: ReturnType<typeof createOutlookPluginServer>) {
   return { client, server };
 }
 
-function createServer(overrides: Partial<PluginConfig> = {}) {
-  return createOutlookPluginServer(fakeService(), pluginConfig(overrides));
+function createServer(
+  overrides: Partial<PluginConfig> = {},
+  service: Parameters<typeof fakeService>[0] = {}
+) {
+  return createOutlookPluginServer(fakeService(service), pluginConfig(overrides));
 }
 
 function createServerWithAttachmentStub() {
@@ -387,7 +390,7 @@ describe('createOutlookPluginServer', () => {
       const { client } = await connect(createServer({ allowWrites: true }));
       const { tools } = await client.listTools();
       const names = tools.map((tool) => tool.name);
-      expect(names).toHaveLength(17);
+      expect(names).toHaveLength(18);
       for (const name of [
         'download_attachments',
         'move_messages',
@@ -399,12 +402,13 @@ describe('createOutlookPluginServer', () => {
       }
     });
 
-    it('registers only create_draft, without attachmentPaths, with the draft-only gate', async () => {
+    it('registers only the draft tools, without attachmentPaths, with the draft-only gate', async () => {
       const { client } = await connect(createServer({ allowWrites: false, allowDrafts: true }));
       const { tools } = await client.listTools();
       const names = tools.map((tool) => tool.name);
-      expect(names).toHaveLength(13);
+      expect(names).toHaveLength(14);
       expect(names).toContain('create_draft');
+      expect(names).toContain('create_reply_draft');
       for (const name of [
         'download_attachments',
         'move_messages',
@@ -431,10 +435,53 @@ describe('createOutlookPluginServer', () => {
       expect(refused.isError).toBe(true);
     });
 
+    it('refuses create_reply_draft with every draft gate closed', async () => {
+      const createReplyDraftMessage = vi.fn();
+      const { client } = await connect(
+        createServer({ allowWrites: false, allowDrafts: false }, { createReplyDraftMessage })
+      );
+
+      const refused = await client.callTool({
+        name: 'create_reply_draft',
+        arguments: { mailbox: 'finance', messageId: 'm1', body: 'b' },
+      });
+
+      expect(refused.isError).toBe(true);
+      expect(createReplyDraftMessage).not.toHaveBeenCalled();
+    });
+
+    it('returns the recipients of a reply draft and takes none from the caller', async () => {
+      const createReplyDraftMessage = vi.fn(async () => ({
+        mailbox: 'finance',
+        draftId: 'd1',
+        conversationId: 'c1',
+        to: ['sender@example.com'],
+        cc: [],
+      }));
+      const { client } = await connect(
+        createServer({ allowWrites: false, allowDrafts: true }, { createReplyDraftMessage })
+      );
+
+      const args = { mailbox: 'finance', messageId: 'm1', body: 'b', replyAll: true };
+      const result = await client.callTool({ name: 'create_reply_draft', arguments: args });
+
+      expect(result.structuredContent).toMatchObject({
+        draftId: 'd1',
+        conversationId: 'c1',
+        to: ['sender@example.com'],
+      });
+      const extra = await client.callTool({
+        name: 'create_reply_draft',
+        arguments: { ...args, to: ['x@example.com'] },
+      });
+      expect(extra.isError).toBe(true);
+      expect(createReplyDraftMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps one create_draft (the full one) when writes and drafts are both on', async () => {
       const { client } = await connect(createServer({ allowWrites: true, allowDrafts: true }));
       const names = (await client.listTools()).tools.map((tool) => tool.name);
-      expect(names).toHaveLength(17);
+      expect(names).toHaveLength(18);
       expect(names.filter((name) => name === 'create_draft')).toHaveLength(1);
     });
 
@@ -451,7 +498,7 @@ describe('createOutlookPluginServer', () => {
 
       const both = await connect(createServer({ allowWrites: true, allowLocalHandoffs: true }));
       const bothTools = (await both.client.listTools()).tools;
-      expect(bothTools).toHaveLength(19);
+      expect(bothTools).toHaveLength(20);
       expect(bothTools.map((tool) => tool.name)).toEqual(
         expect.arrayContaining([
           'create_attachment_handoff',

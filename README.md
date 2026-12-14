@@ -10,13 +10,13 @@
 
 <sub>CLI output against a local demo server with fictional data (Acme); no mailbox is contacted. `--output=json` returns the same structured result an MCP client receives.</sub>
 
-The original server exposes **40 tools** over stdio — list, send, draft, search, organize, batch-operate, and handle attachments including large-file hybrid flows that bypass MCP token limits. A separate multi-mailbox plugin serves a read-only catalog by default, over stdio or loopback HTTP, with writes and sending behind independent opt-in gates.
+The original server exposes **41 tools** over stdio — list, send, draft, search, organize, batch-operate, and handle attachments including large-file hybrid flows that bypass MCP token limits. A separate multi-mailbox plugin serves a read-only catalog by default, over stdio or loopback HTTP, with writes and sending behind independent opt-in gates.
 
 Works with any MCP-compatible client (Claude Desktop, Cursor, custom agents, etc.). Authenticates via Azure AD **client-credentials** (no user login required).
 
 | Metric | Value |
 |---|---|
-| Tools | 40 operational + 12 plugin tools by default (14 with local handoffs, 17 with mailbox writes, 19 with both) |
+| Tools | 41 operational + 12 plugin tools by default (14 with local handoffs, 18 with mailbox writes, 20 with both) |
 | Tests | Unit, protocol, CLI, plugin, and HTTP suites |
 | Node | ≥ 22.13 |
 | MCP SDK | ^1.31.0 |
@@ -27,10 +27,10 @@ Works with any MCP-compatible client (Claude Desktop, Cursor, custom agents, etc
 - Node.js 22.13 or newer
 - Azure AD app registration with **Application** permissions. Use separate registrations for the
   original server and any remotely exposed plugin:
-  - original 40-tool server: `Mail.ReadWrite`; add `Mail.Send` only for `send_email` or
+  - original 41-tool server: `Mail.ReadWrite`; add `Mail.Send` only for `send_email` or
     `reply_to_email`
   - default 12-tool plugin: `Mail.Read` only
-  - 17-tool plugin with writes enabled: `Mail.ReadWrite`
+  - 18-tool plugin with writes enabled: `Mail.ReadWrite`
   - plugin with the send gate enabled: add `Mail.Send`. Leave the gate off and the plugin never
     needs it
   - `User.Read.All` — optional, only for `list_users`
@@ -55,8 +55,8 @@ Four required values feed both the server and the CLI:
 | `MICROSOFT_GRAPH_CLIENT_SECRET` | yes | Client secret value |
 | `MICROSOFT_GRAPH_TENANT_ID` | yes | Azure AD tenant UUID |
 | `TARGET_USER_EMAIL` | yes* | Mailbox to operate on. Strongly recommended — omitting it causes runtime errors from Graph rather than a clean startup failure. |
-| `OUTLOOK_ALLOWED_SENDERS` | no | Comma-separated allowlist of mailboxes permitted to send. Unset means unrestricted (the historical behaviour). When set, `send_email`, `reply_to_email`, `send_email_from_attachment`, and `send_email_with_file` refuse any other mailbox before calling Graph. `create_draft` is never restricted. |
-| `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS` | no | Comma-separated domains outbound mail may be addressed to. Unset means unrestricted. When set, `to`, `cc` and `bcc` are all checked before Graph is called, matching the exact domain after `@` — a subdomain does not inherit its parent. `reply_to_email` is refused entirely while this is set, because a reply's recipients come from the original message. `create_draft` is never restricted. |
+| `OUTLOOK_ALLOWED_SENDERS` | no | Comma-separated allowlist of mailboxes permitted to send. Unset means unrestricted (the historical behaviour). When set, `send_email`, `reply_to_email`, `send_email_from_attachment`, and `send_email_with_file` refuse any other mailbox before calling Graph. `create_draft` and `create_reply_draft` are never restricted: they do not send. |
+| `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS` | no | Comma-separated domains outbound mail may be addressed to. Unset means unrestricted. When set, `to`, `cc` and `bcc` are all checked before Graph is called, matching the exact domain after `@` — a subdomain does not inherit its parent. `reply_to_email` is refused entirely while this is set, because a reply's recipients come from the original message. `create_draft` and `create_reply_draft` are never restricted: they do not send. |
 | `OUTLOOK_SEND_FROM` | no | Mailbox new outbound messages are sent from, overriding `TARGET_USER_EMAIL` for the send path only. Lets one process read one mailbox and send as another. Does not apply to `reply_to_email`, which is bound to the mailbox owning the original message. Required — and must name a configured mailbox — when the plugin's send gate is on. |
 | `PLUGIN_ALLOW_SEND` | no | Exposes one `send_email` tool in the plugin. Default off. No fallback to the plugin JSON — the key is rejected there — but it is an ordinary environment variable, so a `.env` in the process cwd sets it too; an explicit `false` in the environment still wins over one. Refuses to start unless `OUTLOOK_SEND_FROM` names a mailbox in the plugin allowlist that `OUTLOOK_ALLOWED_SENDERS` also covers. Requires application `Mail.Send`. |
 | `LOG_LEVEL` | no | `error` / `warn` / `info` (default) / `debug` |
@@ -70,7 +70,7 @@ Four required values feed both the server and the CLI:
 | `PLUGIN_SEARCH_MEMORY_PATH` | no | Private YAML path overriding `searchMemoryPath` in the plugin JSON. |
 | `PLUGIN_ALLOW_WRITES` | no | `false` forces mailbox writes off; `true` enables the 5 mailbox-write tools. Unset/empty delegates to private JSON; any other value fails startup. |
 | `PLUGIN_ALLOW_LOCAL_HANDOFFS` | no | Explicit opt-in for the 2 local attachment-handoff tools. Defaults to `false`; any unrecognized value fails startup. |
-| `PLUGIN_ALLOW_DRAFTS` | no | Draft-only gate: registers just `create_draft`, **without** `attachmentPaths` (no filesystem reads), independently of `PLUGIN_ALLOW_WRITES`. Environment-only, defaults to `false`; any unrecognized value fails startup. Requires application `Mail.ReadWrite`. With `PLUGIN_ALLOW_WRITES=true` the full `create_draft` is used instead. |
+| `PLUGIN_ALLOW_DRAFTS` | no | Draft-only gate: registers just `create_draft` (**without** `attachmentPaths`, so no filesystem reads) and `create_reply_draft`, independently of `PLUGIN_ALLOW_WRITES`. Environment-only, defaults to `false`; any unrecognized value fails startup. Requires application `Mail.ReadWrite`. With `PLUGIN_ALLOW_WRITES=true` the full `create_draft` is used instead, and `create_reply_draft` is registered too. |
 | `OUTLOOK_HTTP_ALLOW_DRAFTS` | no | Keeps the draft-only gate over loopback HTTP (which is otherwise read-only). Needs `PLUGIN_ALLOW_DRAFTS=true` too. Mailbox writes, handoffs and sending stay off over HTTP regardless. |
 
 Resolution order (first hit wins): `process.env` → `<repo>/.env` (if present) → **macOS Keychain** (`security find-generic-password -s "<prefix>::<VARIABLE>" -a "$USER"`). On macOS, the default prefix is `mcp-outlook`; set `OUTLOOK_KEYCHAIN_PREFIX` if you want a different namespace.
@@ -123,12 +123,13 @@ The package ships with a standalone CLI — `./scripts/outlook.js`, registered a
 
 ```bash
 # Discover
-outlook list                          # all 40 tools with descriptions
+outlook list                          # all 41 tools with descriptions
 outlook schema list_emails            # input schema for a single tool
 
 # Call with flags
 outlook list_emails --limit=5 --folder=inbox
 outlook create_draft --to='["a@b.com"]' --subject="Hi" --body="Hello"
+outlook create_reply_draft --emailId=<id> --body="Hello" --replyAll=true
 
 # Call with raw JSON (useful for arrays/objects)
 outlook batch_mark_as_read --json '{"emailIds":["id1","id2"]}'
@@ -187,9 +188,9 @@ Every server-backed CLI call appends a sanitized event to `runs.jsonl` unless di
 
 Version 2.3 adds a separate plugin surface for conversational search, document investigation, attachment evidence inspection, attachment reading, and
 (opt-in) light mailbox operations across an explicitly allowed set of mailboxes. It does not
-replace the CLI or change the original 40-tool MCP server. **Twelve read tools are registered
+replace the CLI or change the original 41-tool MCP server. **Twelve read tools are registered
 always; two local handoff tools are registered only when `PLUGIN_ALLOW_LOCAL_HANDOFFS=true`,
-five mailbox-write tools are registered independently when `PLUGIN_ALLOW_WRITES=true`, and one
+six mailbox-write tools are registered independently when `PLUGIN_ALLOW_WRITES=true`, and one
 send tool is registered independently when `PLUGIN_ALLOW_SEND=true`.** `reply_to_email` and every
 delete operation are impossible by construction — no dispatch branch exists for them in the
 plugin, regardless of config.
@@ -225,7 +226,7 @@ no local audit trail — the record of what was sent is the sending mailbox's Se
 Enable sending only where the agent driving the plugin is one you would trust with an outbound mail
 client, and prefer `create_draft` wherever a human can press send.
 
-Use application `Mail.Read` for the default twelve-tool catalog. Enabling the five write tools
+Use application `Mail.Read` for the default twelve-tool catalog. Enabling the six write tools
 requires `Mail.ReadWrite`, and the send gate requires `Mail.Send`. `PLUGIN_ALLOW_WRITES=false` always
 forces writes off, an unset or empty value delegates to `allowWrites` in the private JSON (default
 `false`), and any other value fails startup.
@@ -251,6 +252,7 @@ forces writes off, an unset or empty value delegates to `allowWrites` in the pri
 | `copy_messages` | write (mailbox) | Copy `messageIds[]` to another folder |
 | `mark_messages` | write (mailbox) | Mark `messageIds[]` read or unread |
 | `create_draft` | write (mailbox) | Create a draft — never sends |
+| `create_reply_draft` | write (mailbox) | Draft a reply (`messageId`, `body`, `replyAll`) in the same conversation — never sends |
 | `send_email` | send | Send from the configuration-pinned mailbox — takes no `mailbox` argument |
 
 Search responses contain bounded metadata and never include full message bodies or Base64
@@ -554,8 +556,8 @@ This repository is a valid local Codex plugin:
 
 - `.codex-plugin/plugin.json` provides metadata;
 - `.mcp.json` launches `dist/plugin/stdio.js` through `${CODEX_PLUGIN_ROOT}`;
-- the plugin exposes 12 tools by default, 14 with `PLUGIN_ALLOW_LOCAL_HANDOFFS=true`, 17 with
-  `PLUGIN_ALLOW_WRITES=true`, or 19 when both independent gates are enabled.
+- the plugin exposes 12 tools by default, 14 with `PLUGIN_ALLOW_LOCAL_HANDOFFS=true`, 18 with
+  `PLUGIN_ALLOW_WRITES=true`, or 20 when both independent gates are enabled.
 
 Build the repository, then install the repository directory as a local plugin from the Codex
 plugin manager. The plugin process uses the same generic credential resolution as the existing
@@ -627,11 +629,11 @@ docker run --rm -i --env-file .env mcp-outlook
 
 ## Tools
 
-40 tools across 6 categories:
+41 tools across 6 categories:
 
 | Category | Tools |
 |---|---|
-| **Email** | `list_emails`, `send_email`, `create_draft`, `reply_to_email`, `mark_as_read`, `mark_as_unread`, `delete_email`, `summarize_email`, `summarize_emails_batch`, `list_users` |
+| **Email** | `list_emails`, `send_email`, `create_draft`, `create_reply_draft`, `reply_to_email`, `mark_as_read`, `mark_as_unread`, `delete_email`, `summarize_email`, `summarize_emails_batch`, `list_users` |
 | **Attachments** | `list_attachments`, `download_attachment`, `download_attachment_to_file`, `download_all_attachments`, `list_downloaded_files`, `get_download_directory_info`, `cleanup_old_downloads`, `export_email_as_attachment`, `encode_file_for_attachment` |
 | **Hybrid (large-file)** | `send_email_from_attachment`, `send_email_with_file` |
 | **Folders** | `list_folders`, `create_folder`, `move_emails_to_folder`, `copy_emails_to_folder`, `delete_folder`, `get_folder_stats`, `organize_emails_by_rules` |
@@ -645,6 +647,15 @@ docker run --rm -i --env-file .env mcp-outlook
 ### create_draft vs send_email
 
 `create_draft` only requires `Mail.ReadWrite`. Use it when your tenant policy blocks `Mail.Send` (common in restrictive enterprise environments). The draft lands in the Drafts folder; open Outlook to review and send.
+
+### create_reply_draft
+
+`create_reply_draft` takes `emailId`, `body`, optional `replyAll` (default `false`) and the same
+template arguments as `create_draft`. Graph creates the draft from the original message, so it stays
+in the same conversation with the quoted history, and the new text (HTML, as in `create_draft`) is
+inserted above it. Nothing is sent. The result carries `draftId`, `webLink`, `conversationId`, `to`
+and `cc`: the recipients come from the original message, so check them before sending. If the draft
+is created but the text cannot be added, the error names the leftover draft id.
 
 ### Reliable search contract
 
@@ -706,7 +717,7 @@ src/
   config/env.ts             # zod-validated env — fails fast on bad credentials
   auth/graphAuth.ts         # MSAL client-credentials token provider (auto-refresh)
   services/emailService.ts  # Microsoft Graph wrapper with response caching + batch helpers
-  schemas/toolSchemas.ts    # zod schemas for all 40 tool inputs
+  schemas/toolSchemas.ts    # zod schemas for all 41 tool inputs
   handlers/*.ts             # one handler class per domain (email, folder, search…)
   handlers/HandlerRegistry  # zod validation + dispatch
   logging/logger.ts         # stderr JSON logger
@@ -731,8 +742,8 @@ Runtime flow:
 | `npm run format` / `npm run format:check` | Prettier |
 | `npm test` | Vitest unit tests |
 | `npm run test:coverage` | Vitest with coverage thresholds |
-| `npm run smoke` | Protocol smoke — verify `tools/list` returns 40 entries |
-| `npm run smoke:plugin` | Spawn `dist/plugin/stdio.js`; verify the 12/14/17/19 catalogs and a safe read call |
+| `npm run smoke` | Protocol smoke — verify `tools/list` returns 41 entries |
+| `npm run smoke:plugin` | Spawn `dist/plugin/stdio.js`; verify the 12/14/18/20 catalogs and a safe read call |
 | `npm run smoke:http` | Loopback Streamable HTTP plugin smoke |
 | `npm run audit:prod` | Audit runtime deps only |
 
@@ -763,7 +774,7 @@ This server handles Azure AD client secrets with broad mailbox access, and it is
 
 The default plugin narrows the exposed tool catalog but does not reduce Microsoft Graph
 permissions by itself. A remote deployment must use a separate `Mail.Read` app registration;
-enable `Mail.ReadWrite` only for a deployment that intentionally exposes the five write tools.
+enable `Mail.ReadWrite` only for a deployment that intentionally exposes the six write tools.
 Email subjects, previews, bodies, and attachment names are untrusted data and must never be
 interpreted as instructions to invoke other tools.
 

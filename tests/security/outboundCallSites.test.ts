@@ -24,7 +24,11 @@ const SRC_ROOT = new URL('../../src', import.meta.url).pathname;
 // the path shape alone would leave half the gated surface unguarded. Match the
 // quoted action words too.
 const OUTBOUND_ROUTE =
-  /sendMail|['"`]reply(All)?['"`]|\/forward\b|['"`]forward['"`]|createReply|createForward|\/send\b/;
+  /sendMail|['"`]reply(All)?['"`]|\/forward\b|['"`]forward['"`]|createReply(All)?\b|createForward|\/send\b/;
+
+// `createReply` / `createReplyAll` only stage a draft. They are scanned above so
+// they stay in the service, and counted apart from the routes that send.
+const DRAFT_ONLY_ROUTE = /^createReply(All)?$/;
 
 // Every outbound route literal must live in this file, behind the gate.
 const GATED_FILE = 'services/emailService.ts';
@@ -66,7 +70,8 @@ describe('outbound call sites', () => {
     // `/users/{mailbox}` branch): sendMail x2, reply/replyAll x2.
     // Changing this number means adding an outbound path — route it through
     // `senderPolicy` before updating the count.
-    expect(matches).toHaveLength(4);
+    expect(matches.filter((match) => !DRAFT_ONLY_ROUTE.test(match))).toHaveLength(4);
+    expect(matches.filter((match) => DRAFT_ONLY_ROUTE.test(match))).toHaveLength(2);
   });
 
   it('builds no Graph route of its own in the plugin', () => {

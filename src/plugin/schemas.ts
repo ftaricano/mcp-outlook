@@ -260,6 +260,16 @@ export const createDraftSchema = z
 /** `create_draft` for the draft-only gate: no `attachmentPaths`, so no filesystem access. */
 export const createDraftOnlySchema = createDraftSchema.omit({ attachmentPaths: true }).strict();
 
+/** Recipients are not an input: Graph takes them from the original message. */
+export const createReplyDraftSchema = z
+  .object({
+    mailbox: mailboxAliasSchema,
+    messageId: messageIdSchema,
+    body: z.string().min(1).max(500_000),
+    replyAll: z.boolean().optional(),
+  })
+  .strict();
+
 export type PluginSearchCriteria = z.output<typeof searchCriteriaSchema>;
 export type SearchMailboxInput = z.output<typeof searchMailboxSchema>;
 export type SearchMailboxesInput = z.output<typeof searchMailboxesSchema>;
