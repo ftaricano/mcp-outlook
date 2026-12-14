@@ -12,11 +12,11 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const serverEntry = resolve(repoRoot, 'dist/index.js');
-const lockFile = resolve(repoRoot, 'mcp-server.lock');
 
 const EXPECTED_TOOL_COUNT = 41;
 const TIMEOUT_MS = 15_000;
@@ -31,12 +31,8 @@ async function main() {
     process.exit(2);
   }
 
-  // Clear any stale lock from a previous run
-  try {
-    fs.unlinkSync(lockFile);
-  } catch {
-    /* nothing to clean up */
-  }
+  // Private lock directory: never contends with a server already running here.
+  const stateDir = fs.mkdtempSync(resolve(os.tmpdir(), 'mcp-outlook-smoke-'));
 
   const child = spawn(process.execPath, [serverEntry], {
     env: {
@@ -46,6 +42,7 @@ async function main() {
       MICROSOFT_GRAPH_TENANT_ID: '22222222-2222-4222-8222-222222222222',
       NODE_ENV: 'test',
       LOG_LEVEL: 'error',
+      OUTLOOK_STATE_DIR: stateDir,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -63,7 +60,7 @@ async function main() {
       /* already dead */
     }
     try {
-      fs.unlinkSync(lockFile);
+      fs.rmSync(stateDir, { recursive: true, force: true });
     } catch {
       /* fine */
     }

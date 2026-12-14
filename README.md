@@ -64,7 +64,7 @@ Four required values feed both the server and the CLI:
 | `DOWNLOAD_DIR` | no | Absolute write root. All attachment downloads land here; everything else is rejected. Default: `~/Downloads/mcp-outlook-attachments`. |
 | `MCP_EMAIL_UPLOAD_DIRS` | no | Colon-separated read allowlist for `send_email_with_file` / `encode_file_for_attachment`. Anything outside — including symlinks pointing out and files in `~/.ssh`, `~/.aws`, `*.env`, `*.pem`, etc. — is rejected. Defaults to `DOWNLOAD_DIR`. |
 | `MAX_ATTACHMENT_MB` | no | Attachment size cap (default: 25) |
-| `OUTLOOK_STATE_DIR` | no | Local state root for persistent saved searches and sanitized run telemetry. Defaults to `$XDG_STATE_HOME/mcp-outlook` or `~/.local/state/mcp-outlook`. |
+| `OUTLOOK_STATE_DIR` | no | Local state root for persistent saved searches, sanitized run telemetry and the server lock. Saved searches and telemetry default to `$XDG_STATE_HOME/mcp-outlook` or `~/.local/state/mcp-outlook`; without this variable the lock goes to `$XDG_RUNTIME_DIR/mcp-outlook`, or else to a private `mcp-outlook-<uid>` folder in the system temp directory. Nothing is written to the install directory, which may be read-only. |
 | `OUTLOOK_JOURNAL` | no | Set to `0` to disable sanitized CLI run telemetry globally. Individual calls can use `--no-journal`. |
 | `OUTLOOK_PLUGIN_CONFIG` | no | Private plugin JSON path. Defaults to `~/.config/mcp-outlook/plugin.json`. |
 | `PLUGIN_SEARCH_MEMORY_PATH` | no | Private YAML path overriding `searchMemoryPath` in the plugin JSON. |
