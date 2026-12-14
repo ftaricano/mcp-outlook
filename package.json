@@ -27,6 +27,13 @@
   },
   "overrides": {
     "@hono/node-server": "^2.0.5",
+    "archiver-utils": {
+      "glob": "^14.0.6"
+    },
+    "exceljs": {
+      "unzipper": "$unzipper",
+      "uuid": "^11.1.1"
+    },
     "jsonwebtoken": "^9.0.3",
     "postcss": "^8.5.23"
   },

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Scoped `overrides` move the vulnerable transitive dependencies of `exceljs` to fixed
+  releases: `unzipper` 0.12.5, `uuid` 11.1.1 and `glob` 14.0.9 (under `archiver-utils`).
 - MCP startup pins the cwd `.env` file, preserves explicit environment values and suppresses
   dotenv debug output during the dotenv 18 upgrade.
 - The loopback HTTP server refuses to start without `OUTLOOK_HTTP_BEARER_TOKEN`, unless
