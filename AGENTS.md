@@ -107,7 +107,9 @@ These are enforced by CI or by design. Don't regress them.
     HTTPS OAuth 2.1 resource-server layer and a separate Graph `Mail.Read` app registration.
    The HTTP entrypoint also forces the twelve-tool physically read-only catalog;
    local handoffs, mailbox writes, and sending are unavailable regardless of
-   plugin configuration or environment gates. The stdio entrypoint retains its
+   plugin configuration or environment gates. The one exception is the draft gate, opted in
+   twice (`PLUGIN_ALLOW_DRAFTS` and `OUTLOOK_HTTP_ALLOW_DRAFTS`): it adds `create_draft`
+   without attachment paths and `create_reply_draft`. The stdio entrypoint retains its
    independent gates.
 12. **Graph permissions follow the exposed catalog.** The default twelve-tool plugin requires only
     application `Mail.Read`. Enabling its six write tools requires `Mail.ReadWrite`. Enabling its

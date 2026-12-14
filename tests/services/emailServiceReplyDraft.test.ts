@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { SenderPolicy } from '../../src/security/senderPolicy.js';
-import { EmailService, ReplyDraftIncompleteError } from '../../src/services/emailService.js';
+import {
+  EmailService,
+  ReplyDraftBodyError,
+  ReplyDraftIncompleteError,
+} from '../../src/services/emailService.js';
 import { bodyFragment, prependToReplyBody } from '../../src/utils/replyDraftBody.js';
 
 const HISTORY = '<html><head></head><body dir="ltr"><div>quoted history</div></body></html>';
 const DRAFT = {
   id: 'draft-1',
+  isDraft: true,
   webLink: 'https://outlook.example.com/draft-1',
   conversationId: 'conversation-1',
   body: { contentType: 'html', content: HISTORY },
@@ -109,7 +114,11 @@ describe('EmailService.createReplyDraft', () => {
   });
 
   it('fetches the body when createReply does not return it', async () => {
-    const { service, calls } = makeService({ id: 'draft-1' }, {}, { body: DRAFT.body });
+    const { service, calls } = makeService(
+      { id: 'draft-1', isDraft: true },
+      {},
+      { body: DRAFT.body }
+    );
 
     await service.createReplyDraft('message-1', 'new');
 
@@ -121,7 +130,7 @@ describe('EmailService.createReplyDraft', () => {
   });
 
   it('does not PATCH over a history it could not read, and names the draft', async () => {
-    const { service, calls } = makeService({ id: 'draft-1' }, {}, {});
+    const { service, calls } = makeService({ id: 'draft-1', isDraft: true }, {}, {});
 
     await expect(service.createReplyDraft('message-1', 'new')).rejects.toThrow(
       ReplyDraftIncompleteError
@@ -133,6 +142,37 @@ describe('EmailService.createReplyDraft', () => {
     const { service } = makeService(DRAFT, { patch: true });
 
     await expect(service.createReplyDraft('message-1', 'new')).rejects.toThrow('draft-1');
+  });
+
+  it.each(['a <!-- b', '<STYLE>p{display:none}</style>', 'x <Script src=y>'])(
+    'refuses a raw body with %s before calling Graph',
+    async (body) => {
+      const { service, calls } = makeService();
+
+      await expect(service.createReplyDraft('message-1', body)).rejects.toThrow(
+        ReplyDraftBodyError
+      );
+      expect(calls).toHaveLength(0);
+    }
+  );
+
+  it('accepts the same text through the template, which escapes it', async () => {
+    const { service, calls } = makeService();
+
+    await service.createReplyDraft('message-1', 'a <!-- b', false, { useTemplate: true });
+
+    expect(calls[1].payload.body.content).toContain('a &lt;!-- b');
+  });
+
+  it.each([
+    ['the original message id', { id: 'message-1', isDraft: true }],
+    ['isDraft false', { id: 'draft-1', isDraft: false }],
+    ['no isDraft', { id: 'draft-1' }],
+  ])('does not PATCH when createReply returns %s', async (_label, returned) => {
+    const { service, calls } = makeService({ ...returned, body: DRAFT.body });
+
+    await expect(service.createReplyDraft('message-1', 'new')).rejects.toThrow(`id ${returned.id}`);
+    expect(calls.map((call) => call.method)).toEqual(['post']);
   });
 
   it('stops after a refused emailId', async () => {

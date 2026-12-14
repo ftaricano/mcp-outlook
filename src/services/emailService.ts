@@ -27,7 +27,7 @@ import {
   GraphPaginationResult,
   validateGraphNextLink,
 } from './graphPagination.js';
-import { bodyFragment, prependToReplyBody } from '../utils/replyDraftBody.js';
+import { bodyFragment, HIDES_HISTORY, prependToReplyBody } from '../utils/replyDraftBody.js';
 import { ReliableSearchResult, runReliableTextSearch, SearchStatus } from './reliableSearch.js';
 import { SavedSearchStore } from './savedSearchStore.js';
 
@@ -99,6 +99,17 @@ export class ReplyDraftIncompleteError extends Error {
         `Confira a pasta Rascunhos antes de tentar de novo. Causa: ${reason}`
     );
     this.name = 'ReplyDraftIncompleteError';
+  }
+}
+
+/** Refused before Graph is called, so no draft is left behind. */
+export class ReplyDraftBodyError extends Error {
+  constructor() {
+    super(
+      'Corpo recusado: rascunho de resposta não aceita "<!--", "<style" nem "<script", ' +
+        'que podem esconder o histórico citado. Remova o trecho (estilos vão no atributo style).'
+    );
+    this.name = 'ReplyDraftBodyError';
   }
 }
 
@@ -668,6 +679,11 @@ export class EmailService {
     to: string[];
     cc: string[];
   }> {
+    // The template escapes the body; without it the text goes in as raw HTML.
+    if (!enhancedOptions?.useTemplate && HIDES_HISTORY.test(body)) {
+      throw new ReplyDraftBodyError();
+    }
+
     const userEmail = this.targetUserEmail || 'me';
     const root = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
     let draft: Message;
@@ -685,6 +701,10 @@ export class EmailService {
     }
 
     try {
+      // Only ever PATCH the draft this call created, never an existing message.
+      if (draftId === emailId || draft.isDraft !== true) {
+        throw new Error('o Graph não devolveu um rascunho novo');
+      }
       const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
       let history = draft.body;
       if (typeof history?.content !== 'string') {

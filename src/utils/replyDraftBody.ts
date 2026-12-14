@@ -5,6 +5,9 @@
 const NON_MARKUP = /<!--[\s\S]*?-->|<style\b[\s\S]*?<\/style>|<script\b[\s\S]*?<\/script>/gi;
 const BODY_OPEN = /<body\b[^>]*>/i;
 
+/** Left open in the new text, any of these swallows the quoted history below it. */
+export const HIDES_HISTORY = /<!--|<style|<script/i;
+
 function maskNonMarkup(html: string): string {
   return html.replace(NON_MARKUP, (match) => ' '.repeat(match.length));
 }

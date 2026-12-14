@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ReplyDraftIncompleteError } from '../services/emailService.js';
+import { ReplyDraftBodyError, ReplyDraftIncompleteError } from '../services/emailService.js';
 import type { Message } from '@microsoft/microsoft-graph-types';
 import type { AdvancedSearchOptions, EmailService } from '../services/emailService.js';
 import type { ReliableSearchResult, SearchStatus } from '../services/reliableSearch.js';
@@ -1809,7 +1809,9 @@ export class MultiMailboxService {
       );
       return { mailbox: mailbox.alias, draftId, webLink, conversationId, to, cc };
     } catch (error) {
-      if (error instanceof ReplyDraftIncompleteError) throw error;
+      if (error instanceof ReplyDraftBodyError || error instanceof ReplyDraftIncompleteError) {
+        throw error;
+      }
       throw new MailboxOperationError('reply draft creation');
     }
   }

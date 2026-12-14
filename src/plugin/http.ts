@@ -32,9 +32,10 @@ export interface OutlookHttpOptions {
    */
   readonly allowUnauthenticated?: boolean;
   /**
-   * Keep the draft-only gate (`create_draft` without attachment paths) over HTTP. Off by
-   * default; it also needs `PLUGIN_ALLOW_DRAFTS=true`. The entrypoint sets it only from
-   * `OUTLOOK_HTTP_ALLOW_DRAFTS=true`. Mailbox writes, handoffs and sending stay off over HTTP.
+   * Keep the draft-only gate (`create_draft` without attachment paths, and
+   * `create_reply_draft`) over HTTP. Off by default; it also needs `PLUGIN_ALLOW_DRAFTS=true`.
+   * The entrypoint sets it only from `OUTLOOK_HTTP_ALLOW_DRAFTS=true`. Mailbox writes, handoffs
+   * and sending stay off over HTTP.
    */
   readonly allowDrafts?: boolean;
   readonly version?: string;
