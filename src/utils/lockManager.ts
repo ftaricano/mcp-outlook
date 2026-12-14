@@ -1,35 +1,46 @@
 import { execFileSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
 const LOCK_FILE_NAME = 'mcp-server.lock';
+const MKFIFO = '/usr/bin/mkfifo';
 
 interface LockOwner {
+  /** Names the holder's beacon. */
+  id: string;
   pid: number;
   host: string;
   pidNamespace: string | null;
   bootId: string | null;
-  startTime: string;
+  startTime: string | null;
 }
+
+class LockHeldError extends Error {}
 
 /**
  * The install directory may be read-only (sandboxed callers), so the lock never
  * lives there. The last fallback must work with neither TMPDIR nor
  * XDG_RUNTIME_DIR set, because sandbox wrappers may strip both.
  */
-export function resolveLockDir(env: NodeJS.ProcessEnv = process.env): {
-  dir: string;
-  sharedParent: boolean;
-} {
-  if (env.OUTLOOK_STATE_DIR) {
-    return { dir: path.resolve(env.OUTLOOK_STATE_DIR), sharedParent: false };
-  }
+export function resolveLockDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OUTLOOK_STATE_DIR) return path.resolve(env.OUTLOOK_STATE_DIR);
   if (env.XDG_RUNTIME_DIR && path.isAbsolute(env.XDG_RUNTIME_DIR)) {
-    return { dir: path.join(env.XDG_RUNTIME_DIR, 'mcp-outlook'), sharedParent: false };
+    return path.join(env.XDG_RUNTIME_DIR, 'mcp-outlook');
   }
   const suffix = process.getuid ? `-${process.getuid()}` : '';
-  return { dir: path.join(os.tmpdir(), `mcp-outlook${suffix}`), sharedParent: true };
+  return path.join(os.tmpdir(), `mcp-outlook${suffix}`);
+}
+
+/** Whoever can write to the directory can replace the lock, wherever it came from. */
+function assertPrivateDir(dir: string): fs.Stats {
+  const stats = fs.lstatSync(dir);
+  if (!process.getuid) return stats;
+  if (!stats.isDirectory() || stats.uid !== process.getuid() || (stats.mode & 0o077) !== 0) {
+    throw new Error(`${dir} is not a private directory owned by this user (expected mode 0700)`);
+  }
+  return stats;
 }
 
 function readOrNull(read: () => string): string | null {
@@ -40,32 +51,6 @@ function readOrNull(read: () => string): string | null {
   }
 }
 
-/**
- * Start time of a live process, or null when it is gone, is a zombie, or cannot
- * be inspected. Together with the PID it tells a holder apart from a later
- * process that reused its number.
- */
-function processStartTime(pid: number | 'self'): string | null {
-  return readOrNull(() => {
-    if (process.platform === 'linux') {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
-      // The command name may contain spaces, so fields are counted after it:
-      // index 0 is the state and index 19 is starttime (proc(5) fields 3 and 22).
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      return fields[0] === 'Z' || fields[0] === 'X' ? '' : (fields[19] ?? '');
-    }
-    return execFileSync(
-      '/bin/ps',
-      ['-o', 'lstart=', '-p', String(pid === 'self' ? process.pid : pid)],
-      {
-        encoding: 'utf-8',
-        env: { LC_ALL: 'C', TZ: 'UTC' },
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }
-    );
-  });
-}
-
 function currentScope(): Pick<LockOwner, 'host' | 'pidNamespace' | 'bootId'> {
   return {
     host: os.hostname(),
@@ -74,48 +59,99 @@ function currentScope(): Pick<LockOwner, 'host' | 'pidNamespace' | 'bootId'> {
   };
 }
 
-/** Anything that cannot be proven to be the server that wrote the lock is stale. */
-function runningOwnerPid(content: string): number | null {
-  let owner: Partial<LockOwner> | null;
+/** Start time of a process, or null when it cannot be inspected. */
+function processStartTime(pid: number): string | null {
+  return readOrNull(() => {
+    // A /proc mounted for another PID namespace would describe another process.
+    if (fs.readlinkSync('/proc/self') !== String(process.pid)) return '';
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    // The command name may contain spaces, so fields are counted after it:
+    // index 19 is starttime (proc(5) field 22).
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+  });
+}
+
+/**
+ * A FIFO the holder keeps open for reading for as long as it lives. The kernel
+ * closes it on any kind of death, so it tells a live holder from a dead one
+ * even across PID namespaces, where PIDs mean nothing.
+ */
+function openBeacon(file: string): number | null {
+  if (process.platform === 'win32') return null;
   try {
-    owner = JSON.parse(content) as Partial<LockOwner> | null;
+    execFileSync(MKFIFO, ['-m', '600', file], { stdio: 'ignore' });
+    return fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   } catch {
     return null;
   }
-  const pid = owner?.pid;
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
-  const scope = currentScope();
-  if (
-    owner?.host !== scope.host ||
-    owner.pidNamespace !== scope.pidNamespace ||
-    owner.bootId !== scope.bootId
-  ) {
-    return null;
-  }
-  const startTime = processStartTime(pid);
-  return startTime !== null && startTime === owner.startTime ? pid : null;
 }
 
-/** A name under a world-writable directory can be squatted by another user. */
-function assertPrivateDir(dir: string): void {
-  if (!process.getuid) return;
-  const stats = fs.lstatSync(dir);
-  if (!stats.isDirectory() || stats.uid !== process.getuid() || (stats.mode & 0o077) !== 0) {
-    throw new Error(`${dir} is not a private directory owned by this user`);
+function probeBeacon(file: string): 'alive' | 'dead' | 'unknown' {
+  try {
+    if (!fs.lstatSync(file).isFIFO()) return 'unknown';
+    const { O_WRONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+    fs.closeSync(fs.openSync(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW));
+    return 'alive';
+  } catch (error) {
+    // ENXIO: the FIFO exists and nobody is reading it.
+    return (error as NodeJS.ErrnoException).code === 'ENXIO' ? 'dead' : 'unknown';
+  }
+}
+
+function parseOwner(content: string): LockOwner | null {
+  try {
+    const owner = JSON.parse(content) as Partial<LockOwner> | null;
+    const valid =
+      typeof owner?.id === 'string' &&
+      /^[0-9a-f-]{36}$/.test(owner.id) &&
+      Number.isInteger(owner.pid) &&
+      (owner.pid as number) > 0 &&
+      typeof owner.host === 'string';
+    return valid ? (owner as LockOwner) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only a proven death frees a lock; a holder that cannot be inspected keeps it. */
+function isProvenDead(owner: LockOwner, beacon: string): boolean {
+  const scope = currentScope();
+  if (owner.host !== scope.host) return false;
+  // A boot both sides can name, and that differs, ended every earlier holder.
+  if (owner.bootId && scope.bootId && owner.bootId !== scope.bootId) return true;
+  const liveness = probeBeacon(beacon);
+  if (liveness !== 'unknown') return liveness === 'dead';
+  if (owner.bootId !== scope.bootId || owner.pidNamespace !== scope.pidNamespace) return false;
+  try {
+    process.kill(owner.pid, 0);
+  } catch (error) {
+    // EPERM means the process exists, so only ESRCH settles it here.
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+  }
+  const startTime = processStartTime(owner.pid);
+  return startTime !== null && !!owner.startTime && startTime !== owner.startTime;
+}
+
+/** Publishes `source` as `target` in one step; false when `target` already exists. */
+function tryLink(source: string, target: string): boolean {
+  try {
+    fs.linkSync(source, target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
   }
 }
 
 export class LockManager {
   private readonly lockFilePath: string;
   private readonly lockDir: string;
-  private readonly sharedParent: boolean;
-  private ownedContent: string | null = null;
+  private owned: { id: string; content: string } | null = null;
+  private beaconFd: number | null = null;
 
   constructor(env: NodeJS.ProcessEnv = process.env) {
-    const { dir, sharedParent } = resolveLockDir(env);
-    this.lockDir = dir;
-    this.sharedParent = sharedParent;
-    this.lockFilePath = path.join(dir, LOCK_FILE_NAME);
+    this.lockDir = resolveLockDir(env);
+    this.lockFilePath = path.join(this.lockDir, LOCK_FILE_NAME);
   }
 
   /**
@@ -123,39 +159,19 @@ export class LockManager {
    * Throws an error if the lock is held by another active process.
    */
   public acquire(): void {
-    let runningPid: number | null = null;
     try {
       fs.mkdirSync(this.lockDir, { recursive: true, mode: 0o700 });
-      if (this.sharedParent) assertPrivateDir(this.lockDir);
-
-      const previous = this.readLock();
-      if (previous !== null) {
-        runningPid = runningOwnerPid(previous);
-        if (runningPid === null) {
-          console.error('Found stale lock. Removing...');
-          fs.rmSync(this.lockFilePath, { force: true });
-        }
-      }
-
-      if (runningPid === null) {
-        const owner: LockOwner = {
-          pid: process.pid,
-          ...currentScope(),
-          startTime: processStartTime('self') ?? '',
-        };
-        const content = JSON.stringify(owner);
-        fs.writeFileSync(this.lockFilePath, content, { flag: 'wx', mode: 0o600 });
-        this.ownedContent = content;
+      const before = assertPrivateDir(this.lockDir);
+      this.claim();
+      const after = assertPrivateDir(this.lockDir);
+      if (after.dev !== before.dev || after.ino !== before.ino) {
+        this.release();
+        throw new Error(`${this.lockDir} was replaced while acquiring the lock`);
       }
     } catch (error) {
+      if (error instanceof LockHeldError) throw error;
       throw new Error(
-        `Failed to write lockfile at ${this.lockFilePath}: ${(error as Error).message}`
-      );
-    }
-
-    if (runningPid !== null) {
-      throw new Error(
-        `Server is already running with PID ${runningPid}. Lockfile: ${this.lockFilePath}`
+        `Failed to acquire lockfile at ${this.lockFilePath}: ${(error as Error).message}`
       );
     }
     console.error(`🔐 Lock acquired. PID: ${process.pid}`);
@@ -165,17 +181,96 @@ export class LockManager {
    * Releases the lock if held.
    */
   public release(): void {
-    if (this.ownedContent === null) return;
+    if (this.owned === null) return;
+    const { id, content } = this.owned;
+    this.owned = null;
     try {
-      // Only remove OUR lock: another server may have replaced it.
-      if (this.readLock() === this.ownedContent) {
+      // Only remove OUR lock. No one takes over a live holder, so it cannot
+      // change between this read and the unlink.
+      if (this.readLock() === content) {
         fs.unlinkSync(this.lockFilePath);
         console.error('🔓 Lock released.');
       }
+      this.closeBeacon(id);
     } catch (error) {
       console.error(`Error releasing lock: ${(error as Error).message}`);
     }
-    this.ownedContent = null;
+  }
+
+  private claim(): void {
+    const owner: LockOwner = {
+      id: randomUUID(),
+      pid: process.pid,
+      ...currentScope(),
+      startTime: processStartTime(process.pid),
+    };
+    const content = JSON.stringify(owner);
+    const draft = `${this.lockFilePath}.${owner.id}.tmp`;
+    try {
+      // Opened before publishing: a lock is never visible without its beacon.
+      this.beaconFd = openBeacon(this.beaconPath(owner.id));
+      fs.writeFileSync(draft, content, { flag: 'wx', mode: 0o600, flush: true });
+      if (!tryLink(draft, this.lockFilePath)) this.takeOver(draft);
+      this.owned = { id: owner.id, content };
+    } catch (error) {
+      this.closeBeacon(owner.id);
+      throw error;
+    } finally {
+      fs.rmSync(draft, { force: true });
+    }
+  }
+
+  private takeOver(draft: string): void {
+    this.deadOwner(); // Reports a live holder without touching the mutex.
+
+    // Only the mutex holder removes a lock, so nobody deletes a fresher one.
+    // A mutex left by a crash blocks takeovers until it is removed by hand.
+    const mutex = `${this.lockFilePath}.takeover`;
+    try {
+      fs.mkdirSync(mutex, 0o700);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      throw new LockHeldError(
+        `Server is already running or taking over the lock. If none is, remove ${mutex}`
+      );
+    }
+    try {
+      const stale = this.deadOwner();
+      if (stale) {
+        console.error('Found stale lock. Removing...');
+        fs.unlinkSync(this.lockFilePath);
+        fs.rmSync(this.beaconPath(stale.id), { force: true });
+      }
+      if (!tryLink(draft, this.lockFilePath)) {
+        throw new LockHeldError(`Server is already running. Lockfile: ${this.lockFilePath}`);
+      }
+    } finally {
+      fs.rmdirSync(mutex);
+    }
+  }
+
+  /** The owner of a lock proven dead, null without a lock; throws when it holds. */
+  private deadOwner(): LockOwner | null {
+    const content = this.readLock();
+    if (content === null) return null;
+    const owner = parseOwner(content);
+    if (owner && isProvenDead(owner, this.beaconPath(owner.id))) return owner;
+    const who = owner ? ` with PID ${owner.pid}` : ' or left an unreadable lock';
+    throw new LockHeldError(
+      `Server is already running${who}. If it is not, remove ${this.lockFilePath}`
+    );
+  }
+
+  private beaconPath(id: string): string {
+    return `${this.lockFilePath}.${id}.alive`;
+  }
+
+  private closeBeacon(id: string): void {
+    if (this.beaconFd !== null) {
+      fs.closeSync(this.beaconFd);
+      this.beaconFd = null;
+    }
+    fs.rmSync(this.beaconPath(id), { force: true });
   }
 
   private readLock(): string | null {

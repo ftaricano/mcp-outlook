@@ -8,18 +8,25 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  readdirSync,
+  renameSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fs from 'node:fs';
 import os from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LockManager, resolveLockDir } from '../../src/utils/lockManager.js';
 
 const REPO_ROOT = resolve(process.cwd());
+const BUILT_LOCK = pathToFileURL(join(REPO_ROOT, 'dist', 'utils', 'lockManager.js')).href;
 const uidSuffix = process.getuid ? `-${process.getuid()}` : '';
 const posixIt = process.platform === 'win32' ? it.skip : it;
+// Start times and boot ids come from /proc.
+const linuxIt = process.platform === 'linux' ? it : it.skip;
 
 let sandbox: string;
 let stateDir: string;
@@ -39,98 +46,213 @@ afterEach(() => {
 
 const readOwner = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 
-/** A lock this very process wrote, i.e. one whose holder is provably alive. */
-function liveOwner(): Record<string, unknown> {
-  const holder = new LockManager({ OUTLOOK_STATE_DIR: stateDir });
-  holder.acquire();
-  return readOwner(lockFile);
-}
+const privateDir = (dir: string) => mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+const origins = [
+  ['OUTLOOK_STATE_DIR', () => ({ env: { OUTLOOK_STATE_DIR: stateDir }, dir: stateDir })],
+  [
+    'XDG_RUNTIME_DIR',
+    () => ({ env: { XDG_RUNTIME_DIR: sandbox }, dir: join(sandbox, 'mcp-outlook') }),
+  ],
+  [
+    'os.tmpdir()',
+    () => {
+      vi.spyOn(os, 'tmpdir').mockReturnValue(sandbox);
+      return { env: {}, dir: join(sandbox, `mcp-outlook${uidSuffix}`) };
+    },
+  ],
+] as const;
 
 describe('lock location', () => {
-  posixIt('uses OUTLOOK_STATE_DIR when set, creating it as 0700', () => {
-    const env = { OUTLOOK_STATE_DIR: stateDir, XDG_RUNTIME_DIR: join(sandbox, 'runtime') };
+  posixIt.each(origins)('creates a private directory from %s', (_name, origin) => {
+    const { env, dir } = origin();
     const lock = new LockManager(env);
     lock.acquire();
 
-    expect(readOwner(lockFile).pid).toBe(process.pid);
-    expect(statSync(stateDir).mode & 0o777).toBe(0o700);
-    expect(statSync(lockFile).mode & 0o777).toBe(0o600);
-    expect(existsSync(env.XDG_RUNTIME_DIR)).toBe(false);
-
-    lock.release();
-    expect(existsSync(lockFile)).toBe(false);
-  });
-
-  it('falls back to XDG_RUNTIME_DIR without OUTLOOK_STATE_DIR', () => {
-    const lock = new LockManager({ XDG_RUNTIME_DIR: sandbox });
-    lock.acquire();
-
-    expect(existsSync(join(sandbox, 'mcp-outlook', 'mcp-server.lock'))).toBe(true);
-    lock.release();
-  });
-
-  posixIt('falls back to a private directory under os.tmpdir() with no variable at all', () => {
-    vi.spyOn(os, 'tmpdir').mockReturnValue(sandbox);
-    const dir = join(sandbox, `mcp-outlook${uidSuffix}`);
-    const lock = new LockManager({ OUTLOOK_STATE_DIR: '', XDG_RUNTIME_DIR: 'relative' });
-    lock.acquire();
-
-    expect(existsSync(join(dir, 'mcp-server.lock'))).toBe(true);
+    const file = join(dir, 'mcp-server.lock');
+    expect(readOwner(file).pid).toBe(process.pid);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
-    expect(resolveLockDir({}).dir).toBe(dir);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
     lock.release();
+    expect(readdirSync(dir)).toEqual([]);
   });
 
-  posixIt('refuses a shared-tmp directory that others can write to', () => {
+  it('prefers OUTLOOK_STATE_DIR, then an absolute XDG_RUNTIME_DIR, then tmp', () => {
     vi.spyOn(os, 'tmpdir').mockReturnValue(sandbox);
-    const dir = join(sandbox, `mcp-outlook${uidSuffix}`);
+    const both = { OUTLOOK_STATE_DIR: stateDir, XDG_RUNTIME_DIR: sandbox };
+
+    expect(resolveLockDir(both)).toBe(stateDir);
+    expect(resolveLockDir({ OUTLOOK_STATE_DIR: '', XDG_RUNTIME_DIR: 'relative' })).toBe(
+      join(sandbox, `mcp-outlook${uidSuffix}`)
+    );
+  });
+
+  posixIt.each(origins)('refuses a %s directory others can write to', (_name, origin) => {
+    const { env, dir } = origin();
     mkdirSync(dir);
     chmodSync(dir, 0o777);
 
-    expect(() => new LockManager({}).acquire()).toThrow(/not a private directory/);
-    expect(existsSync(join(dir, 'mcp-server.lock'))).toBe(false);
+    expect(() => new LockManager(env).acquire()).toThrow(/not a private directory/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  posixIt.each(origins)('refuses a symlink as the %s directory', (_name, origin) => {
+    const { env, dir } = origin();
+    const target = join(sandbox, 'target');
+    privateDir(target);
+    symlinkSync(target, dir);
+
+    expect(() => new LockManager(env).acquire()).toThrow(/not a private directory/);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  posixIt.each(origins)('refuses a %s directory of another user', (_name, origin) => {
+    const { env, dir } = origin();
+    privateDir(dir);
+    const uid = process.getuid!();
+    vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    // The tmp fallback is named after the uid: pin the directory under test.
+    const pinned = { OUTLOOK_STATE_DIR: resolveLockDir(env) };
+    if (!existsSync(pinned.OUTLOOK_STATE_DIR)) privateDir(pinned.OUTLOOK_STATE_DIR);
+
+    expect(() => new LockManager(pinned).acquire()).toThrow(/not a private directory/);
+  });
+});
+
+describe('lock directory swapped during acquisition', () => {
+  posixIt('refuses a directory replaced while the lock was being taken', () => {
+    const link = fs.linkSync;
+    vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      link(from, to);
+      renameSync(stateDir, `${stateDir}.old`);
+      mkdirSync(stateDir, { mode: 0o700 });
+    });
+
+    expect(() => new LockManager({ OUTLOOK_STATE_DIR: stateDir }).acquire()).toThrow(
+      /was replaced/
+    );
   });
 });
 
 describe('lock ownership', () => {
+  const contender = () => new LockManager({ OUTLOOK_STATE_DIR: stateDir });
+
+  /** A record naming this live process, with no beacon unless one is added. */
+  function plant(change: Record<string, unknown> = {}) {
+    const holder = contender();
+    holder.acquire();
+    const owner = readOwner(lockFile);
+    holder.release();
+    writeFileSync(lockFile, JSON.stringify({ ...owner, ...change }));
+  }
+
+  /** A real holder in its own process, keeping its beacon open until killed. */
+  async function holder() {
+    const child = spawn(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { LockManager } from ${JSON.stringify(BUILT_LOCK)};
+new LockManager({ OUTLOOK_STATE_DIR: ${JSON.stringify(stateDir)} }).acquire();
+setInterval(() => {}, 1000);`,
+    ]);
+    await new Promise<void>((done, fail) => {
+      child.stderr.on('data', (chunk) => String(chunk).includes('Lock acquired') && done());
+      child.once('close', () => fail(new Error('holder exited')));
+    });
+    const kill = () =>
+      new Promise<void>((done) => {
+        child.once('close', () => done());
+        child.kill('SIGKILL');
+      });
+    return { kill };
+  }
+
   posixIt('refuses a second server while the holder is alive', () => {
-    liveOwner();
-    expect(() => new LockManager({ OUTLOOK_STATE_DIR: stateDir }).acquire()).toThrow(
-      `Server is already running with PID ${process.pid}`
-    );
+    const first = contender();
+    first.acquire();
+    expect(() => contender().acquire()).toThrow(`already running with PID ${process.pid}`);
+    first.release();
   });
 
   posixIt.each([
-    ['a reused PID (other start time)', { startTime: 'another-start' }],
     ['another PID namespace', { pidNamespace: 'pid:[1]' }],
-    ['another boot', { bootId: 'another-boot' }],
-    ['another host', { host: 'another-host' }],
-    ['a dead PID', { pid: 2 ** 30 }],
-    ['an invalid PID', { pid: 'self' }],
-  ])('replaces a lock left by %s', (_label, change) => {
-    writeFileSync(lockFile, JSON.stringify({ ...liveOwner(), ...change }));
+    ['a PID that looks dead', { pid: 2 ** 30 }],
+    ['a start time that looks reused', { startTime: 'another-start' }],
+  ])('keeps a live holder whose record shows %s, and frees it on death', async (_label, change) => {
+    const live = await holder();
+    try {
+      writeFileSync(lockFile, JSON.stringify({ ...readOwner(lockFile), ...change }));
+      expect(() => contender().acquire()).toThrow(/already running/);
+    } finally {
+      await live.kill();
+    }
+
+    contender().acquire();
+    expect(readOwner(lockFile).pid).toBe(process.pid);
+  });
+
+  function expectTakeover(change: Record<string, unknown>) {
+    plant(change);
     const before = readFileSync(lockFile, 'utf8');
 
-    new LockManager({ OUTLOOK_STATE_DIR: stateDir }).acquire();
+    contender().acquire();
 
     expect(readOwner(lockFile).pid).toBe(process.pid);
     expect(readFileSync(lockFile, 'utf8')).not.toBe(before);
+  }
+
+  posixIt('replaces a lock left by a dead PID', () => expectTakeover({ pid: 2 ** 30 }));
+
+  linuxIt.each([
+    ['a reused PID (other start time)', { startTime: 'another-start' }],
+    ['an earlier boot', { bootId: 'another-boot' }],
+  ])('replaces a lock left by %s', (_label, change) => expectTakeover(change));
+
+  posixIt.each([
+    ['another PID namespace', { pidNamespace: 'pid:[1]', pid: 2 ** 30 }],
+    ['another host', { host: 'another-host', bootId: 'another-boot' }],
+    ['an unnamed boot', { bootId: null, pid: 2 ** 30 }],
+    ['an unknown start time', { startTime: null }],
+    ['an invalid PID', { pid: 'self' }],
+  ])('keeps a lock it cannot prove dead: %s', (_label, change) => {
+    plant(change);
+    const before = readFileSync(lockFile, 'utf8');
+
+    expect(() => contender().acquire()).toThrow(/already running/);
+    expect(readFileSync(lockFile, 'utf8')).toBe(before);
+  });
+
+  posixIt('keeps the lock of a process it is not allowed to signal or inspect', () => {
+    plant({ pid: 2 ** 30 });
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    });
+
+    expect(() => contender().acquire()).toThrow(/already running/);
   });
 
   it.each(['', String(process.pid), 'null', '{not json'])(
-    'replaces an unreadable lock %j',
+    'keeps an unreadable lock %j',
     (content) => {
-      mkdirSync(stateDir);
+      privateDir(stateDir);
       writeFileSync(lockFile, content);
 
-      new LockManager({ OUTLOOK_STATE_DIR: stateDir }).acquire();
-
-      expect(readOwner(lockFile).pid).toBe(process.pid);
+      expect(() => contender().acquire()).toThrow(/unreadable lock/);
+      expect(readFileSync(lockFile, 'utf8')).toBe(content);
     }
   );
 
+  posixIt('does not take over while another takeover is in progress', () => {
+    plant({ pid: 2 ** 30 });
+    mkdirSync(`${lockFile}.takeover`);
+
+    expect(() => contender().acquire()).toThrow(/taking over/);
+    expect(readOwner(lockFile).pid).toBe(2 ** 30);
+  });
+
   it('does not release a lock another server took over', () => {
-    const lock = new LockManager({ OUTLOOK_STATE_DIR: stateDir });
+    const lock = contender();
     lock.acquire();
     writeFileSync(lockFile, 'someone else');
 
@@ -138,6 +260,46 @@ describe('lock ownership', () => {
 
     expect(readFileSync(lockFile, 'utf8')).toBe('someone else');
   });
+
+  posixIt(
+    'lets exactly one of many concurrent contenders take a stale lock',
+    async () => {
+      const script = `const { LockManager } = await import(${JSON.stringify(BUILT_LOCK)});
+while (Date.now() < Number(process.argv[1])) {}
+try { new LockManager({ OUTLOOK_STATE_DIR: ${JSON.stringify(stateDir)} }).acquire(); console.log('ACQUIRED'); }
+catch { console.log('REFUSED'); }
+setInterval(() => {}, 1000);`;
+
+      // Contenders stay alive until all have answered, so a late one never
+      // finds an earlier winner already dead.
+      for (let round = 0; round < 6; round += 1) {
+        plant({ pid: 2 ** 30 });
+        const at = String(Date.now() + 300);
+        const children = Array.from({ length: 8 }, () =>
+          spawn(process.execPath, ['--input-type=module', '-e', script, at])
+        );
+        const results = await Promise.all(
+          children.map(
+            (child) =>
+              new Promise<string>((done) => {
+                child.stdout.once('data', (chunk) => done(String(chunk).trim()));
+              })
+          )
+        );
+        await Promise.all(
+          children.map(
+            (child) =>
+              new Promise<void>((done) => {
+                child.once('close', () => done());
+                child.kill('SIGKILL');
+              })
+          )
+        );
+        expect(results.filter((result) => result === 'ACQUIRED')).toHaveLength(1);
+      }
+    },
+    120_000
+  );
 });
 
 /**

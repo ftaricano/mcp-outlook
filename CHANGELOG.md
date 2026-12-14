@@ -11,8 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The server lock moved out of the install directory, so the server starts when that directory
   is read-only. It goes to `OUTLOOK_STATE_DIR`, else `XDG_RUNTIME_DIR`, else a private folder
-  in the system temp directory. A lock whose holder cannot be proven alive (reused PID, other
-  PID namespace, host or boot) is replaced. Copies of the server now exclude each other per lock
+  in the system temp directory. That folder must belong to the current user with mode `0700`;
+  anything else, including a symlink, stops startup.
+- A lock is replaced only when its holder is proven dead (same host, and a dead liveness FIFO,
+  an earlier boot, or a PID that is gone or reused in the same PID namespace). An unreadable
+  lock, another host or a holder that cannot be inspected keeps it; the error names the file
+  to remove.
+- Lock publication and takeover are atomic. Copies of the server now exclude each other per lock
   directory, not per install directory.
 
 ### Security
