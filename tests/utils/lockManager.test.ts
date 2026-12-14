@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
@@ -239,6 +239,57 @@ setInterval(() => {}, 1000);`,
     ['a reused PID (other start time)', { startTime: 'another-start' }],
     ['an earlier boot', { bootId: 'another-boot' }],
   ])('replaces a lock left by %s', (_label, change) => expectTakeover(change));
+
+  posixIt('leaves no unread FIFO behind when the beacon cannot be opened', () => {
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      const readEnd = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
+      if (String(file).endsWith('.alive') && flags === readEnd) {
+        throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+      }
+      return open(file, flags, mode);
+    });
+    const first = contender();
+    first.acquire();
+
+    expect(readdirSync(stateDir)).toEqual(['mcp-server.lock']);
+    expect(readOwner(lockFile).beacon).toBeNull();
+    expect(() => contender().acquire()).toThrow(/already running/);
+    first.release();
+  });
+
+  /** A record for this live process whose beacon nobody is reading. */
+  function plantUnreadBeacon(change: Record<string, unknown> = {}) {
+    plant();
+    const owner = readOwner(lockFile);
+    const fifo = `${lockFile}.${owner.id}.alive`;
+    execFileSync('mkfifo', [fifo]);
+    const { dev, ino } = statSync(fifo, { bigint: true });
+    writeFileSync(lockFile, JSON.stringify({ ...owner, beacon: `${dev}:${ino}`, ...change }));
+  }
+
+  posixIt.each([
+    ['its start time matches', {}],
+    ['its start time cannot be compared', { startTime: null }],
+  ])('keeps a live PID despite an unread beacon when %s', (_label, change) => {
+    plantUnreadBeacon(change);
+
+    expect(() => contender().acquire()).toThrow(/already running/);
+  });
+
+  posixIt('ignores an unread FIFO that is not the one the holder opened', () => {
+    plantUnreadBeacon({ beacon: '0:0', pidNamespace: 'pid:[1]' });
+
+    expect(() => contender().acquire()).toThrow(/already running/);
+  });
+
+  posixIt('takes an unread beacon as death in another PID namespace', () => {
+    plantUnreadBeacon({ pidNamespace: 'pid:[1]' });
+
+    contender().acquire();
+
+    expect(readOwner(lockFile).pid).toBe(process.pid);
+  });
 
   posixIt.each([
     ['another PID namespace', { pidNamespace: 'pid:[1]', pid: 2 ** 30 }],

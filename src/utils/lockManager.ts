@@ -15,6 +15,8 @@ interface LockOwner {
   pidNamespace: string | null;
   bootId: string | null;
   startTime: string | null;
+  /** Device and inode of the beacon the holder is reading; null without one. */
+  beacon: string | null;
 }
 
 class LockHeldError extends Error {}
@@ -71,23 +73,32 @@ function processStartTime(pid: number): string | null {
   });
 }
 
+const fileIdentity = (stats: fs.BigIntStats): string => `${stats.dev}:${stats.ino}`;
+
 /**
  * A FIFO the holder keeps open for reading for as long as it lives. The kernel
  * closes it on any kind of death, so it tells a live holder from a dead one
  * even across PID namespaces, where PIDs mean nothing.
  */
-function openBeacon(file: string): number | null {
+function openBeacon(file: string): { fd: number; identity: string } | null {
+  let fd: number | null = null;
   try {
     execFileSync(MKFIFO, ['-m', '600', file], { stdio: 'ignore' });
-    return fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    return { fd, identity: fileIdentity(fs.fstatSync(fd, { bigint: true })) };
   } catch {
+    if (fd !== null) fs.closeSync(fd);
+    // A FIFO nobody reads would tell every contender that this holder is dead.
+    fs.rmSync(file, { force: true });
     return null;
   }
 }
 
-function probeBeacon(file: string): 'alive' | 'dead' | 'unknown' {
+function probeBeacon(file: string, identity: string | null): 'alive' | 'dead' | 'unknown' {
   try {
-    if (!fs.lstatSync(file).isFIFO()) return 'unknown';
+    const stats = fs.lstatSync(file, { bigint: true });
+    // Another inode (an overlay view, a swapped FIFO) says nothing about the holder's.
+    if (!stats.isFIFO() || fileIdentity(stats) !== identity) return 'unknown';
     const { O_WRONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
     fs.closeSync(fs.openSync(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW));
     return 'alive';
@@ -112,21 +123,28 @@ function parseOwner(content: string): LockOwner | null {
   }
 }
 
-/** Only a proven death frees a lock; a holder that cannot be inspected keeps it. */
-function isProvenDead(owner: LockOwner, beacon: string): boolean {
+/**
+ * Only a proven death frees a lock; a holder that cannot be inspected keeps it.
+ * Proof of life wins: a reader on the beacon, or the recorded process itself
+ * wherever its PID means something here.
+ */
+function isProvenDead(owner: LockOwner, beaconFile: string): boolean {
   const scope = currentScope();
   if (owner.host !== scope.host) return false;
   // A boot both sides can name, and that differs, ended every earlier holder.
   if (owner.bootId && scope.bootId && owner.bootId !== scope.bootId) return true;
-  const liveness = probeBeacon(beacon);
-  if (liveness !== 'unknown') return liveness === 'dead';
-  if (owner.bootId !== scope.bootId || owner.pidNamespace !== scope.pidNamespace) return false;
+  const liveness = probeBeacon(beaconFile, owner.beacon);
+  if (liveness === 'alive') return false;
+  if (owner.bootId !== scope.bootId || owner.pidNamespace !== scope.pidNamespace) {
+    return liveness === 'dead';
+  }
   try {
     process.kill(owner.pid, 0);
   } catch (error) {
     // EPERM means the process exists, so only ESRCH settles it here.
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
   }
+  // A start time unreadable on either side counts as the same process.
   const startTime = processStartTime(owner.pid);
   return startTime !== null && !!owner.startTime && startTime !== owner.startTime;
 }
@@ -203,22 +221,25 @@ export class LockManager {
   }
 
   private claim(): void {
-    const owner: LockOwner = {
-      id: randomUUID(),
-      pid: process.pid,
-      ...currentScope(),
-      startTime: processStartTime(process.pid),
-    };
-    const content = JSON.stringify(owner);
-    const draft = `${this.lockFilePath}.${owner.id}.tmp`;
+    const id = randomUUID();
+    const draft = `${this.lockFilePath}.${id}.tmp`;
     try {
-      // Opened before publishing: a lock is never visible without its beacon.
-      this.beaconFd = openBeacon(this.beaconPath(owner.id));
+      // Opened before publishing: a lock never names a beacon nobody is reading.
+      const beacon = openBeacon(this.beaconPath(id));
+      this.beaconFd = beacon?.fd ?? null;
+      const owner: LockOwner = {
+        id,
+        pid: process.pid,
+        ...currentScope(),
+        startTime: processStartTime(process.pid),
+        beacon: beacon?.identity ?? null,
+      };
+      const content = JSON.stringify(owner);
       fs.writeFileSync(draft, content, { flag: 'wx', mode: 0o600, flush: true });
       if (!tryLink(draft, this.lockFilePath)) this.takeOver(draft);
-      this.owned = { id: owner.id, content };
+      this.owned = { id, content };
     } catch (error) {
-      this.closeBeacon(owner.id);
+      this.closeBeacon(id);
       throw error;
     } finally {
       fs.rmSync(draft, { force: true });
