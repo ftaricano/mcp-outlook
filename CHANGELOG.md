@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to remove.
 - Lock publication and takeover are atomic. Copies of the server now exclude each other per lock
   directory, not per install directory.
+- On Windows the lock does not exclude: none is taken, and several copies of the server can run
+  at once. A leftover lock there never blocks startup.
 
 ### Security
 

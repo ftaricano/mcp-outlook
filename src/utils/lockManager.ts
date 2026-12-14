@@ -77,7 +77,6 @@ function processStartTime(pid: number): string | null {
  * even across PID namespaces, where PIDs mean nothing.
  */
 function openBeacon(file: string): number | null {
-  if (process.platform === 'win32') return null;
   try {
     execFileSync(MKFIFO, ['-m', '600', file], { stdio: 'ignore' });
     return fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
@@ -159,6 +158,12 @@ export class LockManager {
    * Throws an error if the lock is held by another active process.
    */
   public acquire(): void {
+    // Windows offers neither the FIFO nor a start time, so a PID reused after a
+    // crash would block startup for good. There is deliberately no lock there.
+    if (process.platform === 'win32') {
+      console.error('No single-instance lock on Windows: other copies are not excluded.');
+      return;
+    }
     try {
       fs.mkdirSync(this.lockDir, { recursive: true, mode: 0o700 });
       const before = assertPrivateDir(this.lockDir);

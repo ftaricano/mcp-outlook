@@ -135,6 +135,37 @@ describe('lock directory swapped during acquisition', () => {
   });
 });
 
+describe('on Windows', () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const setPlatform = () =>
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+
+  it('takes no lock: a second copy starts and nothing is written', () => {
+    setPlatform();
+    const env = { OUTLOOK_STATE_DIR: stateDir };
+
+    new LockManager(env).acquire();
+    const second = new LockManager(env);
+    second.acquire();
+    second.release();
+
+    expect(existsSync(stateDir)).toBe(false);
+  });
+
+  it('starts over a lock left by a crash whose PID is in use again, leaving it alone', () => {
+    mkdirSync(stateDir, { mode: 0o700 });
+    writeFileSync(lockFile, 'left behind');
+    setPlatform();
+
+    expect(() => new LockManager({ OUTLOOK_STATE_DIR: stateDir }).acquire()).not.toThrow();
+    expect(readFileSync(lockFile, 'utf8')).toBe('left behind');
+  });
+});
+
 describe('lock ownership', () => {
   const contender = () => new LockManager({ OUTLOOK_STATE_DIR: stateDir });
 
@@ -232,7 +263,7 @@ setInterval(() => {}, 1000);`,
     expect(() => contender().acquire()).toThrow(/already running/);
   });
 
-  it.each(['', String(process.pid), 'null', '{not json'])(
+  posixIt.each(['', String(process.pid), 'null', '{not json'])(
     'keeps an unreadable lock %j',
     (content) => {
       privateDir(stateDir);
@@ -251,7 +282,7 @@ setInterval(() => {}, 1000);`,
     expect(readOwner(lockFile).pid).toBe(2 ** 30);
   });
 
-  it('does not release a lock another server took over', () => {
+  posixIt('does not release a lock another server took over', () => {
     const lock = contender();
     lock.acquire();
     writeFileSync(lockFile, 'someone else');
