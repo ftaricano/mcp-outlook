@@ -1102,3 +1102,275 @@ describe('createOutlookPluginServer', () => {
     expect(result.structuredContent).toMatchObject({ draftId: 'd1' });
   });
 });
+
+describe('content blocks for clients that only read content', () => {
+  type Block = { type: string; text: string };
+  const MARKER = '[UNTRUSTED_EMAIL_DATA_V1]';
+  const blocks = (result: unknown) => (result as { content: Block[] }).content;
+  const joined = (result: unknown) => blocks(result).map((block) => block.text);
+  const lastJson = (result: unknown) => JSON.parse(blocks(result).at(-1)!.text);
+  const structured = (result: unknown) =>
+    JSON.parse(JSON.stringify((result as { structuredContent: unknown }).structuredContent));
+  const WRITES = { allowWrites: true, allowLocalHandoffs: true } as const;
+
+  const mirrored: [string, Record<string, unknown>, boolean][] = [
+    ['list_allowed_mailboxes', {}, false],
+    ['search_mailbox', { mailbox: 'finance', criteria: { query: 'invoice' } }, true],
+    ['search_mailboxes', { criteria: { query: 'invoice' } }, true],
+    ['list_messages', { mailbox: 'finance', criteria: {} }, true],
+    ['list_folders', { mailbox: 'finance' }, false],
+    ['get_folder_stats', { mailbox: 'finance', folderId: 'inbox' }, false],
+    ['list_attachments', { mailbox: 'finance', messageId: 'm1' }, true],
+    [
+      'investigate_documents',
+      { mailbox: 'finance', criteria: { proposalIds: ['PROP-1001'] } },
+      true,
+    ],
+    [
+      'inspect_attachment_evidence',
+      { mailbox: 'finance', messageId: 'm1', attachmentId: 'a1', proposalIds: ['PROP-1001'] },
+      true,
+    ],
+    ['search_mailboxes_batch', { queries: [{ label: 'case-1', criteria: { query: 'x' } }] }, true],
+    ['get_attachment_handoff', { handoffId: `oh_${'A'.repeat(43)}` }, true],
+    [
+      'create_attachment_handoff',
+      {
+        mailbox: 'finance',
+        messageId: 'm1',
+        attachmentId: 'a1',
+        idempotencyKey: TEST_IDEMPOTENCY_KEY,
+      },
+      true,
+    ],
+    ['move_messages', { mailbox: 'finance', messageIds: ['m1'], destinationFolderId: 'f1' }, false],
+    ['copy_messages', { mailbox: 'finance', messageIds: ['m1'], destinationFolderId: 'f1' }, false],
+    ['mark_messages', { mailbox: 'finance', messageIds: ['m1'], read: true }, false],
+    ['download_attachments', { mailbox: 'finance', messageId: 'm1', attachmentIds: ['a1'] }, true],
+    [
+      'create_draft',
+      { mailbox: 'finance', to: ['x@example.com'], subject: 'Subject', body: '<p>body</p>' },
+      false,
+    ],
+  ];
+
+  it.each(mirrored)(
+    '%s repeats its structuredContent as the last JSON block',
+    async (name, args, marked) => {
+      const { client } = await connect(createServer(WRITES));
+      const result = await client.callTool({ name, arguments: args });
+
+      expect(result.isError).not.toBe(true);
+      expect(lastJson(result)).toEqual(structured(result));
+      // The summary stays first, and keeps its untrusted-data marker where it had one.
+      expect(blocks(result)[0].text.includes(MARKER)).toBe(marked);
+      expect(() => JSON.parse(blocks(result)[0].text)).toThrow();
+    }
+  );
+
+  it('returns message ids and metadata for search_mailbox and list_messages', async () => {
+    const page = {
+      mailbox: 'finance',
+      status: 'FOUND',
+      strategy: 'local_scan',
+      confidence: 'high',
+      messages: [
+        {
+          id: 'message-1',
+          subject: 'Invoice',
+          body: { content: 'secret body must not be returned by search' },
+          bodyPreview: 'preview',
+          from: { emailAddress: { address: 'sender@example.com' } },
+          receivedDateTime: '2026-01-02T03:04:05Z',
+        },
+      ],
+      pagesScanned: 1,
+      candidatesScanned: 1,
+      truncated: false,
+      canaryMatched: false,
+      warnings: [],
+    };
+    const { client } = await connect(
+      createServer({}, { searchMailbox: async () => page, listMessages: async () => page } as never)
+    );
+
+    for (const [name, criteria] of [
+      ['search_mailbox', { query: 'invoice' }],
+      ['list_messages', {}],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: { mailbox: 'finance', criteria } });
+      expect(lastJson(result).messages).toEqual([
+        expect.objectContaining({
+          id: 'message-1',
+          subject: 'Invoice',
+          from: 'sender@example.com',
+          receivedDateTime: '2026-01-02T03:04:05Z',
+        }),
+      ]);
+      expect(joined(result).join(' ')).not.toContain('secret body');
+    }
+  });
+
+  it('keeps the evidence tools free of content, paths and fingerprints', async () => {
+    const { client } = await connect(createServer(WRITES));
+    const evidence = await client.callTool({
+      name: 'inspect_attachment_evidence',
+      arguments: { mailbox: 'finance', messageId: 'm1', attachmentId: 'a1', proposalIds: ['P-1'] },
+    });
+    expect(joined(evidence).join(' ')).not.toMatch(/"(text|base64)"/);
+
+    const investigation = await client.callTool({
+      name: 'investigate_documents',
+      arguments: { mailbox: 'finance', criteria: { proposalIds: ['PROP-1001'] } },
+    });
+    expect(joined(investigation).join(' ')).not.toContain('secret');
+
+    const handoff = await client.callTool({
+      name: 'get_attachment_handoff',
+      arguments: { handoffId: `oh_${'A'.repeat(43)}` },
+    });
+    const text = joined(handoff).join(' ');
+    expect(text).not.toContain('b'.repeat(64));
+    expect(text).not.toMatch(/requestFingerprint|"path"|payload|"mailbox"|"messageId"/);
+  });
+
+  it('serializes get_message metadata without repeating the body', async () => {
+    const { client } = await connect(createServer());
+    const result = await client.callTool({
+      name: 'get_message',
+      arguments: { mailbox: 'finance', messageId: 'message-1' },
+    });
+
+    expect(blocks(result)).toHaveLength(3);
+    expect(blocks(result)[0].text).toContain(MARKER);
+    expect(blocks(result)[1].text).toBe('1234567890ab...');
+    const json = lastJson(result);
+    expect(json.message).toMatchObject({ id: 'message-1', subject: 'Invoice' });
+    expect(json.message).not.toHaveProperty('body');
+    expect(json.dataTrust).toBe('UNTRUSTED_EMAIL_DATA_V1');
+    expect(joined(result).join(' ').split('1234567890ab...')).toHaveLength(2);
+    // structuredContent is unchanged and still carries the body.
+    expect(structured(result).message.body).toBe('1234567890ab...');
+  });
+
+  describe('get_attachment_content', () => {
+    const base = {
+      mailbox: 'finance',
+      messageId: 'm1',
+      attachmentId: 'a1',
+      name: 'doc.bin',
+      contentType: 'application/octet-stream',
+    };
+    const call = async (service: unknown, mode?: 'raw') => {
+      const { client } = await connect(createServer({}, service as never));
+      return client.callTool({
+        name: 'get_attachment_content',
+        arguments: { mailbox: 'finance', messageId: 'm1', attachmentId: 'a1', mode },
+      });
+    };
+
+    it('text mode keeps the extracted text in its own block', async () => {
+      const result = await call({});
+
+      expect(blocks(result)).toHaveLength(3);
+      expect(blocks(result)[0].text).toContain(MARKER);
+      expect(blocks(result)[1].text).toBe('FATURA 12345');
+      expect(lastJson(result)).toMatchObject({ kind: 'text', extractor: 'pdf' });
+      expect(lastJson(result)).not.toHaveProperty('text');
+      expect(joined(result).join(' ').split('FATURA 12345')).toHaveLength(2);
+    });
+
+    it('lists zip entries', async () => {
+      const result = await call({
+        getAttachmentContent: async () => ({
+          ...base,
+          kind: 'zip_listing' as const,
+          zipEntries: [{ name: 'a.pdf', uncompressedSize: 10, encrypted: false }],
+          hiddenEntries: 0,
+        }),
+      });
+
+      expect(blocks(result)[0].text).toContain(MARKER);
+      expect(lastJson(result)).toEqual(structured(result));
+      expect(lastJson(result).zipEntries).toEqual([
+        { name: 'a.pdf', uncompressedSize: 10, encrypted: false },
+      ]);
+    });
+
+    it('returns raw bytes as base64 in the JSON block', async () => {
+      const result = await call(
+        {
+          getAttachmentContent: async () => ({
+            ...base,
+            kind: 'raw' as const,
+            base64: 'AQID',
+            sizeBytes: 3,
+          }),
+        },
+        'raw'
+      );
+
+      expect(blocks(result)[0].text).toContain(MARKER);
+      expect(lastJson(result)).toMatchObject({ kind: 'raw', base64: 'AQID', sizeBytes: 3 });
+      expect(lastJson(result)).toEqual(structured(result));
+    });
+  });
+
+  it('returns the reply draft recipients and the send receipt as JSON', async () => {
+    const reply = {
+      mailbox: 'finance',
+      draftId: 'draft-1',
+      webLink: 'https://example.com/draft-1',
+      conversationId: 'conversation-1',
+      to: ['sender@example.com'],
+      cc: [],
+    };
+    const { client } = await connect(
+      createServer({ allowDrafts: true, allowSend: true, sendFromAlias: 'finance' }, {
+        createReplyDraftMessage: async () => reply,
+        sendMessage: async () => ({ mailbox: 'finance', recipients: 1 }),
+      } as never)
+    );
+
+    const draft = await client.callTool({
+      name: 'create_reply_draft',
+      arguments: { mailbox: 'finance', messageId: 'm1', body: 'text' },
+    });
+    expect(lastJson(draft)).toEqual({ ...reply, dataTrust: 'UNTRUSTED_EMAIL_DATA_V1' });
+    expect(blocks(draft)[0].text).toContain(MARKER);
+
+    const sent = await client.callTool({
+      name: 'send_email',
+      arguments: { to: ['a@example.com'], subject: 'S', body: 'B' },
+    });
+    expect(lastJson(sent)).toEqual({ mailbox: 'finance', recipients: 1 });
+  });
+
+  it('serializes create_draft for the draft-only gate too', async () => {
+    const { client } = await connect(createServer({ allowDrafts: true }));
+    const result = await client.callTool({
+      name: 'create_draft',
+      arguments: { mailbox: 'finance', to: ['x@example.com'], subject: 'S', body: 'B' },
+    });
+
+    expect(lastJson(result)).toEqual({ mailbox: 'finance', draftId: 'd1', attachmentsCount: 0 });
+  });
+
+  it('leaves error results as a single message without data', async () => {
+    const { client } = await connect(
+      createServer({}, {
+        searchMailbox: async () => {
+          throw new Error('boom: sensitive detail');
+        },
+      } as never)
+    );
+    const result = await client.callTool({
+      name: 'search_mailbox',
+      arguments: { mailbox: 'finance', criteria: { query: 'invoice' } },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(blocks(result)).toHaveLength(1);
+    expect(joined(result).join(' ')).not.toContain('sensitive');
+  });
+});
