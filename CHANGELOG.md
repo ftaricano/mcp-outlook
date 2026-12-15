@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plugin tools now return their data in `content` as a final JSON text block, identical to
+  `structuredContent`, so MCP clients that only read `content` receive message ids, folders,
+  attachments and receipts instead of just the summary. `get_message` leaves the body out of
+  that block because it already has its own, and attachment text keeps its own block. The summary
+  text, the untrusted-data marker and `structuredContent` are unchanged.
+
 - The server lock moved out of the install directory, so the server starts when that directory
   is read-only. It goes to `OUTLOOK_STATE_DIR`, else `XDG_RUNTIME_DIR`, else a private folder
   in the system temp directory. That folder must belong to the current user with mode `0700`;

@@ -323,6 +323,12 @@ function batchWriteSummary<T extends { results: readonly { success: boolean }[] 
   return { ...result, status, successfulItems, failedItems };
 }
 
+// Some MCP clients only read `content`. The JSON block carries the same data as
+// `structuredContent`, so those clients still get the ids needed for follow-up calls.
+function jsonBlock(value: unknown) {
+  return { type: 'text' as const, text: JSON.stringify(value) };
+}
+
 function toolError(message: string) {
   return {
     content: [{ type: 'text' as const, text: message }],
@@ -359,6 +365,7 @@ export function createOutlookPluginServer(
             type: 'text',
             text: `Allowed mailbox aliases: ${structuredContent.mailboxes.join(', ')}`,
           },
+          jsonBlock(structuredContent),
         ],
         structuredContent,
       };
@@ -383,6 +390,7 @@ export function createOutlookPluginServer(
               type: 'text',
               text: `Mailbox ${mailbox}: ${result.status}, ${result.messages.length} result(s). ${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(result),
           ],
           structuredContent: result,
         };
@@ -417,6 +425,7 @@ export function createOutlookPluginServer(
                 `Multi-mailbox search: ${result.status} across ${projectedResults.length} ` +
                 `mailbox(es). ${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(structuredContent),
           ],
           structuredContent,
         };
@@ -441,6 +450,10 @@ export function createOutlookPluginServer(
           await service.getMessage(mailbox, messageId),
           config.maxBodyChars
         );
+        const structuredContent = { mailbox, message, dataTrust: UNTRUSTED_DATA_MARKER };
+        // The body already has its own block above; the JSON block must not repeat it.
+        const metadata: Partial<typeof message> = { ...message };
+        delete metadata.body;
         return {
           content: [
             {
@@ -451,12 +464,9 @@ export function createOutlookPluginServer(
               type: 'text',
               text: message.body,
             },
+            jsonBlock({ ...structuredContent, message: metadata }),
           ],
-          structuredContent: {
-            mailbox,
-            message,
-            dataTrust: UNTRUSTED_DATA_MARKER,
-          },
+          structuredContent,
         };
       } catch {
         return toolError('Message read failed or the mailbox alias is not allowed.');
@@ -486,6 +496,7 @@ export function createOutlookPluginServer(
                 `Document investigation in mailbox ${mailbox}: ${structuredContent.status}, ` +
                 `${structuredContent.matches.length} match(es). ${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(structuredContent),
           ],
           structuredContent,
         };
@@ -530,6 +541,7 @@ export function createOutlookPluginServer(
                 `Attachment evidence in mailbox ${mailbox}: ${structuredContent.status}. ` +
                 `${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(structuredContent),
           ],
           structuredContent,
         };
@@ -559,6 +571,7 @@ export function createOutlookPluginServer(
               type: 'text',
               text: `Mailbox ${mailbox}: ${result.status}, ${result.messages.length} result(s). ${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(result),
           ],
           structuredContent: result,
         };
@@ -581,6 +594,7 @@ export function createOutlookPluginServer(
         const result = await service.listFolders(mailbox);
         const folders = (result.items as FolderRecord[]).map(folderProjection);
         const truncated = result.truncated;
+        const structuredContent = { mailbox, folders, truncated };
         return {
           content: [
             {
@@ -589,8 +603,9 @@ export function createOutlookPluginServer(
                 `Mailbox ${mailbox}: ${folders.length} folder(s).` +
                 (truncated ? ' Folder tree is incomplete — some folders were not fetched.' : ''),
             },
+            jsonBlock(structuredContent),
           ],
-          structuredContent: { mailbox, folders, truncated },
+          structuredContent,
         };
       } catch {
         return toolError('Folder listing failed or the mailbox alias is not allowed.');
@@ -630,6 +645,7 @@ export function createOutlookPluginServer(
                 `Folder ${folderId} in mailbox ${mailbox}.` +
                 (stats.truncated ? ' Statistics are incomplete because the scan was capped.' : ''),
             },
+            jsonBlock(structuredContent),
           ],
           structuredContent,
         };
@@ -651,6 +667,13 @@ export function createOutlookPluginServer(
       try {
         const result = await service.listAttachments(mailbox, messageId);
         const attachments = (result.items as AttachmentRecord[]).map(attachmentProjection);
+        const structuredContent = {
+          mailbox,
+          attachments,
+          pagesScanned: result.pagesScanned,
+          truncated: result.truncated,
+          dataTrust: UNTRUSTED_DATA_MARKER,
+        };
         return {
           content: [
             {
@@ -662,14 +685,9 @@ export function createOutlookPluginServer(
                   ? ' Attachment listing is incomplete because pagination was capped.'
                   : ''),
             },
+            jsonBlock(structuredContent),
           ],
-          structuredContent: {
-            mailbox,
-            attachments,
-            pagesScanned: result.pagesScanned,
-            truncated: result.truncated,
-            dataTrust: UNTRUSTED_DATA_MARKER,
-          },
+          structuredContent,
         };
       } catch {
         return toolError('Attachment listing failed or the mailbox alias is not allowed.');
@@ -701,34 +719,41 @@ export function createOutlookPluginServer(
             hiddenEntries > 0
               ? ` ${hiddenEntries} further entrie(s) exist but are not addressable by name (backslash separators or over-long names) and cannot be extracted — this listing is incomplete.`
               : '';
+          const structuredContent = {
+            ...result,
+            zipEntries: entries,
+            hiddenEntries,
+            dataTrust: UNTRUSTED_DATA_MARKER,
+          };
           return {
             content: [
               {
                 type: 'text',
                 text: `Attachment ${result.name} from mailbox ${mailbox} is a zip container with ${entries.length} entrie(s).${hiddenNote} ${UNTRUSTED_ATTACHMENT_FRAMING}`,
               },
+              jsonBlock(structuredContent),
             ],
-            structuredContent: {
-              ...result,
-              zipEntries: entries,
-              hiddenEntries,
-              dataTrust: UNTRUSTED_DATA_MARKER,
-            },
+            structuredContent,
           };
         }
 
         if (result.kind === 'raw') {
+          // Bytes are already capped by maxRawAttachmentBytes, so the copy in `content` is bounded too.
+          const structuredContent = { ...result, dataTrust: UNTRUSTED_DATA_MARKER };
           return {
             content: [
               {
                 type: 'text',
                 text: `Attachment ${result.name} from mailbox ${mailbox}. ${UNTRUSTED_ATTACHMENT_FRAMING}`,
               },
+              jsonBlock(structuredContent),
             ],
-            structuredContent: { ...result, dataTrust: UNTRUSTED_DATA_MARKER },
+            structuredContent,
           };
         }
 
+        // The extracted text has its own block, so it is left out of the structured copy.
+        const structuredContent = { ...result, text: undefined, dataTrust: UNTRUSTED_DATA_MARKER };
         return {
           content: [
             {
@@ -736,12 +761,9 @@ export function createOutlookPluginServer(
               text: `Attachment ${result.name} from mailbox ${mailbox}. ${UNTRUSTED_ATTACHMENT_FRAMING}`,
             },
             { type: 'text', text: result.text ?? '' },
+            jsonBlock(structuredContent),
           ],
-          structuredContent: {
-            ...result,
-            text: undefined,
-            dataTrust: UNTRUSTED_DATA_MARKER,
-          },
+          structuredContent,
         };
       } catch (error) {
         if (error instanceof AttachmentContentError) {
@@ -778,6 +800,7 @@ export function createOutlookPluginServer(
               type: 'text',
               text: `Batch search: ${structuredContent.results.length} label(s). ${UNTRUSTED_FRAMING}`,
             },
+            jsonBlock(structuredContent),
           ],
           structuredContent,
         };
@@ -808,6 +831,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Attachment handoff ${handoff.handoffId} is ready. ${UNTRUSTED_FRAMING}`,
               },
+              jsonBlock(handoff),
             ],
             structuredContent: handoff,
           };
@@ -838,6 +862,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Attachment handoff ${handoff.handoffId} is ${handoff.status}. ${UNTRUSTED_FRAMING}`,
               },
+              jsonBlock(handoff),
             ],
             structuredContent: handoff,
           };
@@ -871,6 +896,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Move in mailbox ${mailbox}: ${result.successfulItems} succeeded, ${result.failedItems} failed.`,
               },
+              jsonBlock(result),
             ],
             structuredContent: result,
           };
@@ -899,6 +925,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Copy in mailbox ${mailbox}: ${result.successfulItems} succeeded, ${result.failedItems} failed.`,
               },
+              jsonBlock(result),
             ],
             structuredContent: result,
           };
@@ -925,6 +952,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Mark as ${read ? 'read' : 'unread'}: ${result.successfulItems} succeeded, ${result.failedItems} failed.`,
               },
+              jsonBlock(result),
             ],
             structuredContent: result,
           };
@@ -946,6 +974,7 @@ export function createOutlookPluginServer(
       async ({ mailbox, messageId, attachmentIds }) => {
         try {
           const result = await service.downloadAttachments(mailbox, messageId, attachmentIds);
+          const structuredContent = { ...result, dataTrust: UNTRUSTED_DATA_MARKER };
           return {
             content: [
               {
@@ -954,8 +983,9 @@ export function createOutlookPluginServer(
                   `Saved ${result.successfulDownloads} attachment(s) to the server download directory. ` +
                   UNTRUSTED_FRAMING,
               },
+              jsonBlock(structuredContent),
             ],
-            structuredContent: { ...result, dataTrust: UNTRUSTED_DATA_MARKER },
+            structuredContent,
           };
         } catch {
           return toolError('Attachment download failed or exceeded a server-side limit.');
@@ -982,7 +1012,10 @@ export function createOutlookPluginServer(
             attachmentPaths,
           });
           return {
-            content: [{ type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` }],
+            content: [
+              { type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` },
+              jsonBlock(result),
+            ],
             structuredContent: result,
           };
         } catch {
@@ -1007,7 +1040,10 @@ export function createOutlookPluginServer(
         try {
           const result = await service.createDraftMessage(mailbox, { to, cc, bcc, subject, body });
           return {
-            content: [{ type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` }],
+            content: [
+              { type: 'text', text: `Draft created (never sent) in mailbox ${mailbox}.` },
+              jsonBlock(result),
+            ],
             structuredContent: result,
           };
         } catch {
@@ -1036,6 +1072,7 @@ export function createOutlookPluginServer(
             body,
             replyAll,
           });
+          const structuredContent = { ...result, dataTrust: UNTRUSTED_DATA_MARKER };
           return {
             content: [
               {
@@ -1044,8 +1081,9 @@ export function createOutlookPluginServer(
                   `Reply draft created (never sent) in mailbox ${mailbox}. ` +
                   `Check the recipients before sending. ${UNTRUSTED_FRAMING}`,
               },
+              jsonBlock(structuredContent),
             ],
-            structuredContent: { ...result, dataTrust: UNTRUSTED_DATA_MARKER },
+            structuredContent,
           };
         } catch (error) {
           if (error instanceof ReplyDraftIncompleteError) {
@@ -1082,6 +1120,7 @@ export function createOutlookPluginServer(
                 type: 'text',
                 text: `Email sent from mailbox ${result.mailbox} to ${result.recipients} recipient(s).`,
               },
+              jsonBlock(result),
             ],
             structuredContent: result,
           };

@@ -224,6 +224,9 @@ describe('Outlook plugin HTTP server', () => {
 
     expect(tools).toHaveLength(12);
     expect(result.structuredContent).toEqual({ mailboxes: ['finance'] });
+    // A client that ignores structuredContent still gets the data from `content`.
+    const content = result.content as Array<{ text: string }>;
+    expect(JSON.parse(content.at(-1)!.text)).toEqual({ mailboxes: ['finance'] });
   });
 
   it('keeps the HTTP catalog read-only when every effectful gate is enabled', async () => {

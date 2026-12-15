@@ -143,6 +143,10 @@ async function checkScenario(allowWrites, allowLocalHandoffs, allowSend, expecte
     if (JSON.stringify(result.structuredContent) !== JSON.stringify({ mailboxes: ['test'] })) {
       throw new Error('Plugin safe read call returned unexpected output');
     }
+    // Clients that ignore structuredContent read the same data from the last content block.
+    if (result.content?.at(-1)?.text !== JSON.stringify({ mailboxes: ['test'] })) {
+      throw new Error('Plugin content block does not carry the structured data');
+    }
     process.stdout.write(
       `Plugin smoke OK (allowWrites=${allowWrites}, allowLocalHandoffs=${allowLocalHandoffs}, allowSend=${allowSend}): ${actual.length} tools\n`
     );
