@@ -139,8 +139,8 @@ export interface PluginConfig {
   readonly allowLocalHandoffs: boolean;
   readonly allowSend: boolean;
   /**
-   * Registers only `create_draft`, without `attachmentPaths` (no filesystem reads),
-   * independently of `allowWrites`. Environment-only (`PLUGIN_ALLOW_DRAFTS`), default off.
+   * Registers only the draft tools, `create_draft` (without `attachmentPaths`, so no
+   * filesystem reads) and `create_reply_draft`, independently of `allowWrites`. Environment-only (`PLUGIN_ALLOW_DRAFTS`), default off.
    */
   readonly allowDrafts: boolean;
   readonly sendFromAlias: string | undefined;

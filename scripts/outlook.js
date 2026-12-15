@@ -225,10 +225,12 @@ Examples:
   outlook list_emails --limit=5 --folder=inbox
   outlook send_email --to='["a@b.com"]' --subject="Hi" --body="Hello"
   outlook create_draft --to='["a@b.com"]' --subject="Draft" --body="Hello"
-  outlook create_reply_draft --emailId=<id> --body="Hello" --replyAll=true
+  outlook create_reply_draft --emailId=<id> --body="Hello"
   outlook advanced_search --query="invoice" --hasAttachments=true --maxResults=10
   outlook batch_mark_as_read --json '{"emailIds":["id1","id2"]}'
   outlook list_folders --includeSubfolders=true
+
+create_reply_draft answers the sender only; add --replyAll=true to include everyone.
 
 Flags:
   --env-file <path>   Load credentials from this .env file

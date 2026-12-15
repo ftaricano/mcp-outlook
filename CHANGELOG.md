@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `create_reply_draft`: drafts a reply in the original conversation, keeping the quoted history,
   without sending. In the plugin it follows the draft gate, so deployments that already set
   `PLUGIN_ALLOW_DRAFTS` or `PLUGIN_ALLOW_WRITES` (and, over HTTP, `OUTLOOK_HTTP_ALLOW_DRAFTS`)
-  get it on upgrade.
+  get it on upgrade. A body containing `<!--`, `<style` or `<script` is refused without the
+  template, and the text is only written to a new draft (`isDraft`, id other than `emailId`).
 - Draft-only gate `PLUGIN_ALLOW_DRAFTS`: registers just `create_draft` without `attachmentPaths`
   (no filesystem reads), independent of `PLUGIN_ALLOW_WRITES`. Over loopback HTTP it also needs
   `OUTLOOK_HTTP_ALLOW_DRAFTS=true`; every other effectful tool stays off over HTTP.

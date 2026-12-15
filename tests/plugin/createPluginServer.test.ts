@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ReplyDraftBodyError } from '../../src/services/emailService.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOutlookPluginServer } from '../../src/plugin/createPluginServer.js';
@@ -476,6 +477,23 @@ describe('createOutlookPluginServer', () => {
       });
       expect(extra.isError).toBe(true);
       expect(createReplyDraftMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells the caller why a reply body was refused', async () => {
+      const createReplyDraftMessage = vi.fn(async () => {
+        throw new ReplyDraftBodyError();
+      });
+      const { client } = await connect(
+        createServer({ allowDrafts: true }, { createReplyDraftMessage })
+      );
+
+      const refused = await client.callTool({
+        name: 'create_reply_draft',
+        arguments: { mailbox: 'finance', messageId: 'm1', body: '<!--' },
+      });
+
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain('Corpo recusado');
     });
 
     it('keeps one create_draft (the full one) when writes and drafts are both on', async () => {

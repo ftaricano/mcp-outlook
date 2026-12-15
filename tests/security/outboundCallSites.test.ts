@@ -23,8 +23,10 @@ const SRC_ROOT = new URL('../../src', import.meta.url).pathname;
 // 'reply'`), so the literal `/reply` never appears in the source — matching on
 // the path shape alone would leave half the gated surface unguarded. Match the
 // quoted action words too.
+// A quoted `send` is the same hole for `/messages/{id}/${action}`. The plugin's
+// `MailboxOperationError('send')` is an error label, not a route.
 const OUTBOUND_ROUTE =
-  /sendMail|['"`]reply(All)?['"`]|\/forward\b|['"`]forward['"`]|createReply(All)?\b|createForward|\/send\b/;
+  /(?<!MailboxOperationError\()['"`]send['"`]|sendMail|['"`]reply(All)?['"`]|\/forward\b|['"`]forward['"`]|createReply(All)?\b|createForward|\/send\b/;
 
 // `createReply` / `createReplyAll` only stage a draft. They are scanned above so
 // they stay in the service, and counted apart from the routes that send.
@@ -48,6 +50,11 @@ function stripComments(source: string): string {
 
 describe('outbound call sites', () => {
   const files = listTypeScriptFiles(SRC_ROOT);
+
+  it('catches a quoted send action but not the error label', () => {
+    expect(OUTBOUND_ROUTE.test("const action = 'send';")).toBe(true);
+    expect(OUTBOUND_ROUTE.test("throw new MailboxOperationError('send');")).toBe(false);
+  });
 
   it('finds source to scan', () => {
     expect(files.length).toBeGreaterThan(10);

@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PluginConfig } from './config.js';
 import { AttachmentHandoffError } from './attachmentHandoffStore.js';
 import { AttachmentContentError } from './MultiMailboxService.js';
-import { ReplyDraftIncompleteError } from '../services/emailService.js';
+import { ReplyDraftBodyError, ReplyDraftIncompleteError } from '../services/emailService.js';
 import type {
   AttachmentEvidenceResult,
   InvestigateDocumentsResult,
@@ -1086,6 +1086,8 @@ export function createOutlookPluginServer(
             structuredContent,
           };
         } catch (error) {
+          // Static text: nothing from the caller or the mailbox is echoed.
+          if (error instanceof ReplyDraftBodyError) return toolError(error.message);
           if (error instanceof ReplyDraftIncompleteError) {
             return toolError(
               `A reply draft was created WITHOUT the new text (draftId ${error.draftId}). ` +

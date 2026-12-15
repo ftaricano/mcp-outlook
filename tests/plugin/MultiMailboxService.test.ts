@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ReplyDraftBodyError } from '../../src/services/emailService.js';
 import type { Message } from '@microsoft/microsoft-graph-types';
 import { MultiMailboxService } from '../../src/plugin/MultiMailboxService.js';
 import { loadSearchMemory } from '../../src/plugin/searchMemory.js';
@@ -1793,5 +1794,18 @@ describe('write methods', () => {
       sizeBytes: 0,
       errorCode: 'DOWNLOAD_FAILED',
     });
+  });
+});
+
+describe('MultiMailboxService.createReplyDraftMessage', () => {
+  it('passes the body refusal through instead of a generic failure', async () => {
+    const createReplyDraft = vi.fn(async () => {
+      throw new ReplyDraftBodyError();
+    });
+    const service = new MultiMailboxService(config(), () => stubEmailService({ createReplyDraft }));
+
+    await expect(
+      service.createReplyDraftMessage('finance', { messageId: 'm1', body: '<!--' })
+    ).rejects.toThrow(ReplyDraftBodyError);
   });
 });

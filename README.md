@@ -68,7 +68,7 @@ Four required values feed both the server and the CLI:
 | `OUTLOOK_JOURNAL` | no | Set to `0` to disable sanitized CLI run telemetry globally. Individual calls can use `--no-journal`. |
 | `OUTLOOK_PLUGIN_CONFIG` | no | Private plugin JSON path. Defaults to `~/.config/mcp-outlook/plugin.json`. |
 | `PLUGIN_SEARCH_MEMORY_PATH` | no | Private YAML path overriding `searchMemoryPath` in the plugin JSON. |
-| `PLUGIN_ALLOW_WRITES` | no | `false` forces mailbox writes off; `true` enables the 5 mailbox-write tools. Unset/empty delegates to private JSON; any other value fails startup. |
+| `PLUGIN_ALLOW_WRITES` | no | `false` forces mailbox writes off; `true` enables the 6 mailbox-write tools. Unset/empty delegates to private JSON; any other value fails startup. |
 | `PLUGIN_ALLOW_LOCAL_HANDOFFS` | no | Explicit opt-in for the 2 local attachment-handoff tools. Defaults to `false`; any unrecognized value fails startup. |
 | `PLUGIN_ALLOW_DRAFTS` | no | Draft-only gate: registers just `create_draft` (**without** `attachmentPaths`, so no filesystem reads) and `create_reply_draft`, independently of `PLUGIN_ALLOW_WRITES`. Environment-only, defaults to `false`; any unrecognized value fails startup. Requires application `Mail.ReadWrite`. With `PLUGIN_ALLOW_WRITES=true` the full `create_draft` is used instead, and `create_reply_draft` is registered too. |
 | `OUTLOOK_HTTP_ALLOW_DRAFTS` | no | Keeps the draft-only gate over loopback HTTP (which is otherwise read-only). Needs `PLUGIN_ALLOW_DRAFTS=true` too. Mailbox writes, handoffs and sending stay off over HTTP regardless. |
@@ -129,7 +129,7 @@ outlook schema list_emails            # input schema for a single tool
 # Call with flags
 outlook list_emails --limit=5 --folder=inbox
 outlook create_draft --to='["a@b.com"]' --subject="Hi" --body="Hello"
-outlook create_reply_draft --emailId=<id> --body="Hello" --replyAll=true
+outlook create_reply_draft --emailId=<id> --body="Hello"   # --replyAll=true is opt-in
 
 # Call with raw JSON (useful for arrays/objects)
 outlook batch_mark_as_read --json '{"emailIds":["id1","id2"]}'
@@ -653,7 +653,8 @@ docker run --rm -i --env-file .env mcp-outlook
 `create_reply_draft` takes `emailId`, `body`, optional `replyAll` (default `false`) and the same
 template arguments as `create_draft`. Graph creates the draft from the original message, so it stays
 in the same conversation with the quoted history, and the new text (HTML, as in `create_draft`) is
-inserted above it. Nothing is sent. The result carries `draftId`, `webLink`, `conversationId`, `to`
+inserted above it. Without the template, a body containing `<!--`, `<style` or `<script`
+is refused, since it could hide the history. Nothing is sent. The result carries `draftId`, `webLink`, `conversationId`, `to`
 and `cc`: the recipients come from the original message, so check them before sending. If the draft
 is created but the text cannot be added, the error names the leftover draft id.
 
