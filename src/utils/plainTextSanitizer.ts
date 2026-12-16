@@ -11,15 +11,19 @@
 export const PLAIN_TEXT_DEFAULT_MAX_BYTES = 12 * 1024;
 export const PLAIN_TEXT_HARD_MAX_BYTES = 16 * 1024;
 
-// An unclosed block is dropped through the end of the input: the alternative
-// would leave script/style source in the output as if it were text.
-const SCRIPT_STYLE_BLOCK_RE = /<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+// An unclosed block, or an opening tag without ">", is dropped through the end
+// of the input: the alternative would leave script/style source in the output
+// as if it were text. Matching the end of input inside the opening tag keeps
+// repeated unterminated openings linear instead of rescanning the tail.
+const SCRIPT_STYLE_BLOCK_RE = /<(script|style)\b[^>]*(?:>[\s\S]*?(?:<\/\1\s*>|$)|$)/gi;
 const COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
-const LINE_BREAK_TAG_RE = /<br\b[^>]*>|<\/(?:p|div|tr|li|h[1-6])\s*>/gi;
+// "<" is excluded inside the tag so a run of unterminated "<br" openings fails
+// fast at the next "<" instead of rescanning the rest of the input.
+const LINE_BREAK_TAG_RE = /<br\b[^<>]*>|<\/(?:p|div|tr|li|h[1-6])\s*>/gi;
 const CELL_END_TAG_RE = /<\/t[dh]\s*>/gi;
 // Only "<" followed by a letter, "/", "!" or "?" opens a tag, so "1 < 2" survives.
 const TAG_RE = /<[/!?]?[a-zA-Z][^>]*(?:>|$)|<[!?][^>]*(?:>|$)/g;
-const ENTITY_RE = /&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp|#39));/g;
+const ENTITY_RE = /&(?:#(\d{1,8})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g;
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -27,15 +31,15 @@ const NAMED_ENTITIES: Record<string, string> = {
   gt: '>',
   quot: '"',
   apos: "'",
-  '#39': "'",
   nbsp: ' ',
 };
 
 // Built from an escaped string so the source never holds the invisible characters
-// it removes: bidi controls, zero-width characters, BOM and C0/C1 controls
+// it removes: bidi controls (including the Arabic letter mark), zero-width
+// characters, the word joiner, BOM and C0/C1 controls
 // other than tab and newline (carriage returns are normalized away first).
 const INVISIBLE_RE = new RegExp(
-  '[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F\\u200B-\\u200D\\uFEFF' +
+  '[\\u061C\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F\\u200B-\\u200D\\u2060\\uFEFF' +
     '\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]',
   'g'
 );
@@ -104,9 +108,13 @@ export function sanitizeToPlainText(content: string, options: PlainTextOptions):
 
   text = removeInvisible(normalizeNewlines(text));
 
+  // Lines are trimmed one by one: a multiline "[ \t]+$" rescans every run of
+  // tabs from each of its positions, which is quadratic on a long run.
   return text
     .replace(/[^\S\n\t]+/g, ' ')
-    .replace(/^[ \t]+|[ \t]+$/gm, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/^\n+|\n+$/g, '');
 }

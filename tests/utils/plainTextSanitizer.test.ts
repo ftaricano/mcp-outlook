@@ -116,6 +116,12 @@ describe('sanitizeToPlainText — Unicode and whitespace', () => {
     expect(out).toBe('invoice.pdf');
   });
 
+  it('removes the Arabic letter mark and the word joiner', () => {
+    const out = sanitizeToPlainText(`in${ch(0x061c)}voi${ch(0x2060)}ce.pdf`, { isHtml: false });
+    expect(out).toBe('invoice.pdf');
+    expect(sanitizeToPlainText('<p>a&#x61C;b&#8288;c</p>', { isHtml: true })).toBe('abc');
+  });
+
   it('removes C0/C1 control characters but keeps \\n and \\t', () => {
     const controls = '\u0000\u0001\u0007\u0008\u000B\u000C\u001B\u007F\u0080\u009F';
     const out = sanitizeToPlainText(`a${controls}b\tc\nd`, { isHtml: false });
@@ -235,9 +241,40 @@ describe('sanitizeInlineText', () => {
   });
 });
 
+describe('sanitizeToPlainText — linear time on adversarial input', () => {
+  // The old patterns backtracked quadratically on these inputs (seconds to
+  // minutes); the bound is generous so a slow runner does not flake.
+  const LINEAR_TIME_BUDGET_MS = 1000;
+
+  it.each([
+    ['unclosed <script openings', '<script'.repeat(50_000), true],
+    // 20k openings already take ~0.4 s with the old pattern; 60k makes it ~4 s.
+    ['unclosed <br openings', '<br'.repeat(60_000), true],
+    ['a long run of tabs between two words', 'a' + '\t'.repeat(50_000) + 'b', false],
+  ])('handles %s in linear time', (_label, input, isHtml) => {
+    const started = performance.now();
+    sanitizeToPlainText(input, { isHtml });
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
+  });
+
+  it('still drops an unclosed <script opening without ">" through the end of the input', () => {
+    expect(sanitizeToPlainText('<p>Visible</p><script src="x"', { isHtml: true })).toBe('Visible');
+    expect(sanitizeToPlainText('Visible<script', { isHtml: true })).toBe('Visible');
+  });
+
+  it('trims spaces and tabs at both ends of every line', () => {
+    expect(sanitizeToPlainText(' \t a \t\n\tb\t \n  c', { isHtml: false })).toBe('a\nb\nc');
+    const inner = 'a' + '\t'.repeat(50) + 'b';
+    expect(sanitizeToPlainText(inner, { isHtml: false })).toBe(inner);
+  });
+});
+
 describe('source hygiene', () => {
   it('keeps the characters it strips out of its own source and tests (escaped only)', () => {
-    const invisible = new RegExp('[\\u202A-\\u202E\\u2066-\\u2069\\u200B-\\u200F\\uFEFF]');
+    const invisible = new RegExp(
+      '[\\u061C\\u202A-\\u202E\\u2066-\\u2069\\u200B-\\u200F\\u2060\\uFEFF]'
+    );
     for (const file of [
       'src/utils/plainTextSanitizer.ts',
       'tests/utils/plainTextSanitizer.test.ts',

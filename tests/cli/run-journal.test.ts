@@ -123,6 +123,28 @@ describe('run journal', () => {
     expect(event).toMatchObject({ runId: 'run-leak', command: 'advanced_search' });
   });
 
+  it('records get_email_text and its maxBytes argument by name and type only', async () => {
+    const stateDir = await tempStateDir();
+    await appendRun(stateDir, {
+      runId: 'run-text',
+      command: 'get_email_text',
+      startedAt: '2026-07-23T12:00:00.000Z',
+      durationMs: 7,
+      exitStatus: 'success',
+      argumentShape: argumentShape({ emailId: 'AAMkPrivateMessageId', maxBytes: 4096 }),
+    });
+
+    const raw = await readFile(join(stateDir, 'runs.jsonl'), 'utf8');
+    expect(raw).not.toContain('AAMkPrivateMessageId');
+    expect(raw).not.toContain('4096');
+    expect(JSON.parse(raw)).toEqual(
+      expect.objectContaining({
+        command: 'get_email_text',
+        argumentShape: { emailId: 'string', maxBytes: 'number' },
+      })
+    );
+  });
+
   it('stores only a normalized error class', async () => {
     expect(normalizeErrorClass('429 Too Many Requests secret@example.com')).toBe('throttled');
     expect(normalizeErrorClass('Access to OData is disabled: [RAOP]')).toBe('access_policy');
