@@ -68,6 +68,8 @@ export class HandlerRegistry {
         return this.emailHandler.handleDeleteEmail(validated);
       case 'summarize_email':
         return this.emailHandler.handleSummarizeEmail(validated);
+      case 'get_email_text':
+        return this.emailHandler.handleGetEmailText(validated);
       case 'summarize_emails_batch':
         return this.emailHandler.handleSummarizeEmailsBatch(validated);
       case 'list_users':

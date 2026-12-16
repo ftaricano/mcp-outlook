@@ -4,7 +4,7 @@ Guidance for agents working **on this repo**. End-user docs (tool catalog, setup
 
 ## What this is
 
-MCP server exposing Microsoft Graph email operations as 41 tools over stdio, plus a standalone
+MCP server exposing Microsoft Graph email operations as 42 tools over stdio, plus a standalone
 `outlook` CLI wrapper. A separate multi-mailbox plugin supports allowlisted search, reading, and
 bounded attachment access over stdio and loopback Streamable HTTP. It exposes twelve read-only tools
 by default, two local handoff tools only when that separate gate is enabled, six additional
@@ -64,7 +64,7 @@ Handler domains: `Email`, `Attachment`, `Hybrid` (large-file), `Folder`, `Search
 
 These are enforced by CI or by design. Don't regress them.
 
-1. **Two fixed catalog families.** The original server exposes exactly 41 tools and
+1. **Two fixed catalog families.** The original server exposes exactly 42 tools and
    `scripts/smoke-test.js` enforces that count. The plugin exposes exactly twelve physically
    read-only tools by default, two independently gated local handoff tools, and six additional
    mailbox-write tools
@@ -114,7 +114,7 @@ These are enforced by CI or by design. Don't regress them.
 12. **Graph permissions follow the exposed catalog.** The default twelve-tool plugin requires only
     application `Mail.Read`. Enabling its six write tools requires `Mail.ReadWrite`. Enabling its
     send gate requires `Mail.Send` — the one case where the plugin needs it; leave that gate off
-    and the plugin never does. The original 41-tool server requires `Mail.ReadWrite` and needs `Mail.Send` only
+    and the plugin never does. The original 42-tool server requires `Mail.ReadWrite` and needs `Mail.Send` only
     for `send_email` and `reply_to_email`.
 13. **Plugin downloads have aggregate budgets.** `download_attachments` applies both
     `maxBatchSize` and `maxDownloadBatchBytes` whether `attachmentIds` is supplied or omitted.

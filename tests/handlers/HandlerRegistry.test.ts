@@ -17,6 +17,7 @@ function makeMocks() {
     createFolder: vi.fn(),
     moveEmailsToFolder: vi.fn(),
     sendEmail: vi.fn(),
+    getEmailById: vi.fn(),
   };
 
   return { emailService, emailSummarizer };
@@ -109,9 +110,38 @@ describe('HandlerRegistry.handleTool - empty required fields rejected at the gat
   });
 });
 
+describe('HandlerRegistry.handleTool - get_email_text', () => {
+  it('dispatches to EmailHandler through getEmailById', async () => {
+    const mocks = makeMocks();
+    mocks.emailService.getEmailById.mockResolvedValue({
+      id: 'msg-1',
+      subject: 'Subject',
+      from: { emailAddress: { address: 'sender@example.com' } },
+      receivedDateTime: '2026-01-02T03:04:05Z',
+      body: { contentType: 'html', content: '<p>Body</p>' },
+    });
+    const registry = new HandlerRegistry(mocks.emailService, mocks.emailSummarizer);
+
+    const result = await registry.handleTool('get_email_text', { emailId: 'msg-1', maxBytes: 64 });
+    expect(result.isError).toBeFalsy();
+    expect(mocks.emailService.getEmailById).toHaveBeenCalledWith('msg-1');
+    expect(JSON.parse(result.content[0].text).text).toBe('Body');
+  });
+
+  it.each([0, -5, 16385, 1.5])('rejects maxBytes %s without fetching the message', async (n) => {
+    const mocks = makeMocks();
+    const registry = new HandlerRegistry(mocks.emailService, mocks.emailSummarizer);
+
+    const result = await registry.handleTool('get_email_text', { emailId: 'msg-1', maxBytes: n });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/Invalid arguments for get_email_text/);
+    expect(mocks.emailService.getEmailById).not.toHaveBeenCalled();
+  });
+});
+
 describe('HandlerRegistry.getToolSchemas (static)', () => {
-  it('exposes the 41-entry schema list', () => {
+  it('exposes the 42-entry schema list', () => {
     const schemas = HandlerRegistry.getToolSchemas();
-    expect(schemas.length).toBe(41);
+    expect(schemas.length).toBe(42);
   });
 });

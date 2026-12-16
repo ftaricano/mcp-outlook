@@ -1,5 +1,13 @@
 import { BaseHandler, HandlerResult } from './BaseHandler.js';
 import { AttachmentValidator } from '../utils/attachmentValidator.js';
+import {
+  PLAIN_TEXT_DEFAULT_MAX_BYTES,
+  sanitizeInlineText,
+  sanitizeToPlainText,
+  truncateUtf8,
+} from '../utils/plainTextSanitizer.js';
+
+const METADATA_MAX_BYTES = 1024;
 
 export class EmailHandler extends BaseHandler {
   /**
@@ -354,6 +362,49 @@ export class EmailHandler extends BaseHandler {
       return this.formatSuccess(result);
     } catch (error) {
       return this.formatError('Erro ao resumir email', error);
+    }
+  }
+
+  /**
+   * Read-only: one message body as sanitized, byte-bounded plain text.
+   */
+  async handleGetEmailText(args: any): Promise<HandlerResult> {
+    let email;
+    try {
+      email = await this.emailService.getEmailById(args.emailId);
+    } catch (error) {
+      return this.formatError('Erro ao obter email', error);
+    }
+    if (!email) {
+      return this.formatError('Email não encontrado');
+    }
+
+    // Once the body is in hand, no error detail crosses the boundary or reaches
+    // a log: any message could quote message content.
+    try {
+      const body = email.body;
+      const content = typeof body?.content === 'string' ? body.content : '';
+      const isHtml = String(body?.contentType ?? '').toLowerCase() !== 'text';
+      const plain = sanitizeToPlainText(content, { isHtml });
+      const bounded = truncateUtf8(plain, args.maxBytes ?? PLAIN_TEXT_DEFAULT_MAX_BYTES);
+
+      const payload = {
+        id: sanitizeInlineText(email.id ?? args.emailId, METADATA_MAX_BYTES),
+        subject: sanitizeInlineText(email.subject, METADATA_MAX_BYTES),
+        from: sanitizeInlineText(email.from?.emailAddress?.address, METADATA_MAX_BYTES),
+        date: sanitizeInlineText(email.receivedDateTime, METADATA_MAX_BYTES),
+        truncated: bounded.truncated,
+        returnedBytes: bounded.returnedBytes,
+        totalBytes: bounded.totalBytes,
+        text: bounded.text,
+      };
+
+      return this.formatStructuredSuccess(JSON.stringify(payload, null, 2), payload);
+    } catch {
+      return {
+        content: [{ type: 'text', text: '❌ Erro ao converter o email para texto' }],
+        isError: true,
+      };
     }
   }
 

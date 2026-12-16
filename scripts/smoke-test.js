@@ -18,7 +18,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const serverEntry = resolve(repoRoot, 'dist/index.js');
 
-const EXPECTED_TOOL_COUNT = 41;
+const EXPECTED_TOOL_COUNT = 42;
 const TIMEOUT_MS = 15_000;
 
 function log(msg) {

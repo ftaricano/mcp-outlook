@@ -10,13 +10,13 @@
 
 <sub>CLI output against a local demo server with fictional data (Acme); no mailbox is contacted. `--output=json` returns the same structured result an MCP client receives.</sub>
 
-The original server exposes **41 tools** over stdio — list, send, draft, search, organize, batch-operate, and handle attachments including large-file hybrid flows that bypass MCP token limits. A separate multi-mailbox plugin serves a read-only catalog by default, over stdio or loopback HTTP, with writes and sending behind independent opt-in gates.
+The original server exposes **42 tools** over stdio — list, send, draft, search, organize, batch-operate, and handle attachments including large-file hybrid flows that bypass MCP token limits. A separate multi-mailbox plugin serves a read-only catalog by default, over stdio or loopback HTTP, with writes and sending behind independent opt-in gates.
 
 Works with any MCP-compatible client (Claude Desktop, Cursor, custom agents, etc.). Authenticates via Azure AD **client-credentials** (no user login required).
 
 | Metric | Value |
 |---|---|
-| Tools | 41 operational + 12 plugin tools by default (14 with local handoffs, 18 with mailbox writes, 20 with both) |
+| Tools | 42 operational + 12 plugin tools by default (14 with local handoffs, 18 with mailbox writes, 20 with both) |
 | Tests | Unit, protocol, CLI, plugin, and HTTP suites |
 | Node | ≥ 22.13 |
 | MCP SDK | ^1.31.0 |
@@ -27,7 +27,7 @@ Works with any MCP-compatible client (Claude Desktop, Cursor, custom agents, etc
 - Node.js 22.13 or newer
 - Azure AD app registration with **Application** permissions. Use separate registrations for the
   original server and any remotely exposed plugin:
-  - original 41-tool server: `Mail.ReadWrite`; add `Mail.Send` only for `send_email` or
+  - original 42-tool server: `Mail.ReadWrite`; add `Mail.Send` only for `send_email` or
     `reply_to_email`
   - default 12-tool plugin: `Mail.Read` only
   - 18-tool plugin with writes enabled: `Mail.ReadWrite`
@@ -123,7 +123,7 @@ The package ships with a standalone CLI — `./scripts/outlook.js`, registered a
 
 ```bash
 # Discover
-outlook list                          # all 41 tools with descriptions
+outlook list                          # all 42 tools with descriptions
 outlook schema list_emails            # input schema for a single tool
 
 # Call with flags
@@ -188,7 +188,7 @@ Every server-backed CLI call appends a sanitized event to `runs.jsonl` unless di
 
 Version 2.3 adds a separate plugin surface for conversational search, document investigation, attachment evidence inspection, attachment reading, and
 (opt-in) light mailbox operations across an explicitly allowed set of mailboxes. It does not
-replace the CLI or change the original 41-tool MCP server. **Twelve read tools are registered
+replace the CLI or change the original 42-tool MCP server. **Twelve read tools are registered
 always; two local handoff tools are registered only when `PLUGIN_ALLOW_LOCAL_HANDOFFS=true`,
 six mailbox-write tools are registered independently when `PLUGIN_ALLOW_WRITES=true`, and one
 send tool is registered independently when `PLUGIN_ALLOW_SEND=true`.** `reply_to_email` and every
@@ -629,11 +629,11 @@ docker run --rm -i --env-file .env mcp-outlook
 
 ## Tools
 
-41 tools across 6 categories:
+42 tools across 6 categories:
 
 | Category | Tools |
 |---|---|
-| **Email** | `list_emails`, `send_email`, `create_draft`, `create_reply_draft`, `reply_to_email`, `mark_as_read`, `mark_as_unread`, `delete_email`, `summarize_email`, `summarize_emails_batch`, `list_users` |
+| **Email** | `list_emails`, `send_email`, `create_draft`, `create_reply_draft`, `reply_to_email`, `mark_as_read`, `mark_as_unread`, `delete_email`, `summarize_email`, `get_email_text`, `summarize_emails_batch`, `list_users` |
 | **Attachments** | `list_attachments`, `download_attachment`, `download_attachment_to_file`, `download_all_attachments`, `list_downloaded_files`, `get_download_directory_info`, `cleanup_old_downloads`, `export_email_as_attachment`, `encode_file_for_attachment` |
 | **Hybrid (large-file)** | `send_email_from_attachment`, `send_email_with_file` |
 | **Folders** | `list_folders`, `create_folder`, `move_emails_to_folder`, `copy_emails_to_folder`, `delete_folder`, `get_folder_stats`, `organize_emails_by_rules` |
@@ -657,6 +657,17 @@ inserted above it. Without the template, a body containing `<!--`, `<style` or `
 is refused, since it could hide the history. Nothing is sent. The result carries `draftId`, `webLink`, `conversationId`, `to`
 and `cc`: the recipients come from the original message, so check them before sending. If the draft
 is created but the text cannot be added, the error names the leftover draft id.
+
+### get_email_text
+
+`get_email_text` takes `emailId` and an optional `maxBytes` (integer, default `12288`, hard
+maximum `16384`); any other key is refused. It reads one message and returns its body as plain
+text: `<script>`/`<style>` blocks and comments are dropped, structural tags become line breaks,
+other tags are removed, basic and numeric entities are decoded once, and bidi controls,
+zero-width characters, BOM and control characters (except newline and tab) are removed. The text
+is then cut to at most `maxBytes` UTF-8 bytes without splitting a character. The result carries
+`id`, `subject`, `from`, `date`, `truncated`, `returnedBytes`, `totalBytes` and `text`; it never
+includes raw HTML or attachment content, and errors after the message is fetched carry no detail.
 
 ### Reliable search contract
 
@@ -718,7 +729,7 @@ src/
   config/env.ts             # zod-validated env — fails fast on bad credentials
   auth/graphAuth.ts         # MSAL client-credentials token provider (auto-refresh)
   services/emailService.ts  # Microsoft Graph wrapper with response caching + batch helpers
-  schemas/toolSchemas.ts    # zod schemas for all 41 tool inputs
+  schemas/toolSchemas.ts    # zod schemas for all 42 tool inputs
   handlers/*.ts             # one handler class per domain (email, folder, search…)
   handlers/HandlerRegistry  # zod validation + dispatch
   logging/logger.ts         # stderr JSON logger
@@ -743,7 +754,7 @@ Runtime flow:
 | `npm run format` / `npm run format:check` | Prettier |
 | `npm test` | Vitest unit tests |
 | `npm run test:coverage` | Vitest with coverage thresholds |
-| `npm run smoke` | Protocol smoke — verify `tools/list` returns 41 entries |
+| `npm run smoke` | Protocol smoke — verify `tools/list` returns 42 entries |
 | `npm run smoke:plugin` | Spawn `dist/plugin/stdio.js`; verify the 12/14/18/20 catalogs and a safe read call |
 | `npm run smoke:http` | Loopback Streamable HTTP plugin smoke |
 | `npm run audit:prod` | Audit runtime deps only |

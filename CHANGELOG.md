@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `get_email_text` (original server, now 42 tools): read-only tool that returns one message body
+  as sanitized plain text, cut to `maxBytes` UTF-8 bytes (default 12288, hard maximum 16384)
+  without splitting a character, with `id`, `subject`, `from`, `date`, `truncated`,
+  `returnedBytes` and `totalBytes`. Scripts, styles, markup, bidi controls, zero-width and control
+  characters are removed; raw HTML and attachments are never returned.
+
 ### Fixed
 
 - Plugin tools now return their data in `content` as a final JSON text block, identical to

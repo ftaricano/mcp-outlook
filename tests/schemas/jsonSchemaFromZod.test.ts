@@ -4,8 +4,8 @@ import { getToolSchemas } from '../../src/schemas/jsonSchemaFromZod.js';
 describe('getToolSchemas', () => {
   const entries = getToolSchemas();
 
-  it('returns exactly 41 tool entries', () => {
-    expect(entries.length).toBe(41);
+  it('returns exactly 42 tool entries', () => {
+    expect(entries.length).toBe(42);
   });
 
   it('every entry has a non-empty name and description', () => {
@@ -59,6 +59,17 @@ describe('getToolSchemas', () => {
     expect(send!.inputSchema.additionalProperties).toBeUndefined();
   });
 
+  it('get_email_text requires emailId and bounds maxBytes', () => {
+    const entry = entries.find((e) => e.name === 'get_email_text');
+    expect(entry).toBeDefined();
+    expect(entry!.inputSchema.required).toEqual(['emailId']);
+    expect(entry!.inputSchema.properties.maxBytes).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 16384,
+    });
+  });
+
   it('every expected tool name is present', () => {
     const expected = [
       'list_emails',
@@ -70,6 +81,7 @@ describe('getToolSchemas', () => {
       'mark_as_unread',
       'delete_email',
       'summarize_email',
+      'get_email_text',
       'summarize_emails_batch',
       'list_users',
       'list_attachments',
