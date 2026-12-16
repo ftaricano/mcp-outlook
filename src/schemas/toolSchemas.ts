@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { PLAIN_TEXT_HARD_MAX_BYTES } from '../utils/plainTextSanitizer.js';
 
 /**
- * Runtime validation schemas for all 41 MCP tool inputs.
+ * Runtime validation schemas for all 42 MCP tool inputs.
  *
  * These mirror the JSON Schema semantics that were previously declared inline
  * in HandlerRegistry.ts, while adding sensible runtime constraints (email
@@ -177,6 +178,15 @@ const markAsReadSchema = z.object({ emailId: nonEmptyString });
 const markAsUnreadSchema = z.object({ emailId: nonEmptyString });
 const deleteEmailSchema = z.object({ emailId: nonEmptyString });
 const summarizeEmailSchema = z.object({ emailId: nonEmptyString });
+
+// Strict: an unknown key is refused rather than silently dropped, so a caller
+// cannot believe it asked for something (raw HTML, attachments) it did not get.
+const getEmailTextSchema = z
+  .object({
+    emailId: nonEmptyString,
+    maxBytes: z.number().int().min(1).max(PLAIN_TEXT_HARD_MAX_BYTES).optional(),
+  })
+  .strict();
 
 const summarizeEmailsBatchSchema = z.object({
   limit: nonNegativeInt.max(20).optional(),
@@ -441,6 +451,7 @@ export const toolSchemas: Record<string, z.ZodTypeAny> = {
   mark_as_unread: markAsUnreadSchema,
   delete_email: deleteEmailSchema,
   summarize_email: summarizeEmailSchema,
+  get_email_text: getEmailTextSchema,
   summarize_emails_batch: summarizeEmailsBatchSchema,
   list_users: listUsersSchema,
 

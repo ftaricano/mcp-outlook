@@ -15,6 +15,7 @@ const happyInputs: Record<string, unknown> = {
   mark_as_unread: { emailId: 'abc123' },
   delete_email: { emailId: 'abc123' },
   summarize_email: { emailId: 'abc123' },
+  get_email_text: { emailId: 'abc123' },
   summarize_emails_batch: { limit: 5 },
   list_users: { limit: 10 },
   list_attachments: { emailId: 'abc123' },
@@ -73,8 +74,8 @@ describe('validateToolInput - happy path', () => {
     });
   }
 
-  it('covers all 41 tools registered', () => {
-    expect(Object.keys(toolSchemas).length).toBe(41);
+  it('covers all 42 tools registered', () => {
+    expect(Object.keys(toolSchemas).length).toBe(42);
     // Every registered tool has a happy-path input.
     for (const toolName of Object.keys(toolSchemas)) {
       expect(happyInputs, `${toolName} missing happy input`).toHaveProperty(toolName);
@@ -445,5 +446,33 @@ describe('send_email single-attempt contract', () => {
         noRetry,
       }).ok
     ).toBe(false);
+  });
+});
+
+describe('validateToolInput - get_email_text', () => {
+  it('accepts maxBytes at both ends of the allowed range', () => {
+    expect(validateToolInput('get_email_text', { emailId: 'abc123', maxBytes: 1 }).ok).toBe(true);
+    expect(validateToolInput('get_email_text', { emailId: 'abc123', maxBytes: 16384 }).ok).toBe(
+      true
+    );
+  });
+
+  it('leaves maxBytes undefined when omitted (handler applies the 12 KiB default)', () => {
+    const r = validateToolInput('get_email_text', { emailId: 'abc123' });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.data).toEqual({ emailId: 'abc123' });
+  });
+
+  it.each([
+    ['maxBytes 0', { emailId: 'abc123', maxBytes: 0 }],
+    ['negative maxBytes', { emailId: 'abc123', maxBytes: -1 }],
+    ['maxBytes above the 16 KiB ceiling', { emailId: 'abc123', maxBytes: 16385 }],
+    ['fractional maxBytes', { emailId: 'abc123', maxBytes: 100.5 }],
+    ['string maxBytes', { emailId: 'abc123', maxBytes: '100' }],
+    ['empty emailId', { emailId: '' }],
+    ['missing emailId', {}],
+    ['unknown field', { emailId: 'abc123', includeHtml: true }],
+  ])('rejects %s', (_label, input) => {
+    expect(validateToolInput('get_email_text', input).ok).toBe(false);
   });
 });

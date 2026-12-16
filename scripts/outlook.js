@@ -3,7 +3,7 @@
  * outlook CLI — one-shot caller for the mcp-outlook MCP server.
  *
  * Usage:
- *   outlook list                           # list all 41 tools with descriptions
+ *   outlook list                           # list all 42 tools with descriptions
  *   outlook schema <tool>                  # show a tool's input schema
  *   outlook <tool> [--key=value ...]       # call a tool via individual flags
  *   outlook <tool> --json '{"k":"v"}'     # call a tool with a raw JSON args object
@@ -208,10 +208,10 @@ function resolveEnvSource(opts) {
 function printHelp() {
   process.stdout.write(
     `
-outlook — one-shot CLI for mcp-outlook (41 Microsoft Graph email tools)
+outlook — one-shot CLI for mcp-outlook (42 Microsoft Graph email tools)
 
 Usage:
-  outlook list                           List all 41 tools with descriptions
+  outlook list                           List all 42 tools with descriptions
   outlook schema <tool>                  Show a tool's input schema
   outlook capabilities --output=json     Inspect the local built installation
   outlook <tool> [--key=value ...]       Call a tool with individual flags
