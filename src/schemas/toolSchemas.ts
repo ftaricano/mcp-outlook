@@ -149,6 +149,7 @@ const replyToEmailSchema = z.object({
   emailId: nonEmptyString,
   body: nonEmptyString,
   replyAll: z.boolean().optional(),
+  cc: z.array(emailAddress).optional(),
 });
 
 const createDraftSchema = z.object({

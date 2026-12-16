@@ -259,7 +259,13 @@ export class EmailHandler extends BaseHandler {
    */
   async handleReplyToEmail(args: any): Promise<HandlerResult> {
     try {
-      const result = await this.emailService.replyToEmail(args.emailId, args.body, args.replyAll);
+      const result = await this.emailService.replyToEmail(
+        args.emailId,
+        args.body,
+        args.replyAll,
+        undefined,
+        args.cc
+      );
 
       return this.formatSuccess(
         `✅ Resposta enviada com sucesso!\n\n` + `Message ID: ${result.messageId}`

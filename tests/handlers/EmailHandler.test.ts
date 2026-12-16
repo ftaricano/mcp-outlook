@@ -52,3 +52,22 @@ describe('EmailHandler single-attempt transport', () => {
     }
   );
 });
+
+describe('EmailHandler.handleReplyToEmail', () => {
+  it('forwards optional cc alongside emailId, body and replyAll', async () => {
+    const replyToEmail = vi.fn().mockResolvedValue({ success: true, messageId: 'draft-1' });
+    const handler = new EmailHandler({ replyToEmail } as never, {} as never);
+
+    const result = await handler.handleReplyToEmail({
+      emailId: 'msg-1',
+      body: 'Reply body',
+      replyAll: true,
+      cc: ['peer@example.test'],
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(replyToEmail).toHaveBeenCalledWith('msg-1', 'Reply body', true, undefined, [
+      'peer@example.test',
+    ]);
+  });
+});

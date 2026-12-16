@@ -41,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reply_to_email` now accepts an optional `cc` list and works when
+  `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS` is set: it creates a reply draft in the original
+  conversation (`createReply` / `createReplyAll`), applies the body (refusing history-hiding
+  markup without a template) and requested `cc`, reads the draft back from Graph, validates
+  every `to`, `cc`, and `bcc` recipient (refusing empty recipient lists), and sends that exact
+  draft only if all pass — otherwise deleting the draft without sending and throwing
+  `RecipientNotAllowedError(count)` without citing addresses. `ReplyDisabledError` has been
+  removed.
 - `create_reply_draft`: drafts a reply in the original conversation, keeping the quoted history,
   without sending. In the plugin it follows the draft gate, so deployments that already set
   `PLUGIN_ALLOW_DRAFTS` or `PLUGIN_ALLOW_WRITES` (and, over HTTP, `OUTLOOK_HTTP_ALLOW_DRAFTS`)

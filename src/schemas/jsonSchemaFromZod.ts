@@ -15,9 +15,9 @@ const toolDescriptions: Record<string, string> = {
     'Cria um rascunho de resposta no mesmo fio da conversa, com o histórico citado (não envia). ' +
     'Retorna id, link, conversationId e destinatários para revisão antes do envio manual.',
   reply_to_email:
-    'Responde a um email existente. Indisponível quando uma allowlist de domínio de ' +
-    'destinatário está configurada: os destinatários de uma resposta vêm da mensagem original ' +
-    'e não podem ser validados contra ela.',
+    'Responde a um email existente na mesma conversa (opcionalmente com replyAll e cc). ' +
+    'Quando uma allowlist de domínio de destinatário está configurada, cria o rascunho de ' +
+    'resposta, valida todos os destinatários (to, cc e bcc) contra a allowlist e só então envia.',
   mark_as_read: 'Marca um email como lido',
   mark_as_unread: 'Marca um email como não lido',
   delete_email: 'Deleta um email permanentemente',

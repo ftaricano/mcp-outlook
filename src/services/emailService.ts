@@ -15,7 +15,7 @@ import { CacheManager } from './cacheManager.js';
 import { GraphOptimizer } from './graphOptimizer.js';
 import { ParallelProcessor } from './parallelProcessor.js';
 import { PathGuard } from '../security/pathGuard.js';
-import { ReplyDisabledError, SenderPolicy } from '../security/senderPolicy.js';
+import { RecipientNotAllowedError, SenderPolicy } from '../security/senderPolicy.js';
 import {
   buildSenderContainsFilter,
   buildSenderExactFilter,
@@ -111,6 +111,44 @@ export class ReplyDraftBodyError extends Error {
     );
     this.name = 'ReplyDraftBodyError';
   }
+}
+
+type GraphRecipientEntry = {
+  emailAddress?: { name?: string | null; address?: string | null } | null;
+};
+
+function mergeCcRecipients(
+  existing: readonly GraphRecipientEntry[],
+  requested: readonly string[]
+): GraphRecipientEntry[] {
+  const merged: GraphRecipientEntry[] = [...existing];
+  const seen = new Set<string>();
+  for (const entry of existing) {
+    const address = entry?.emailAddress?.address;
+    if (typeof address === 'string' && address.trim()) {
+      seen.add(address.trim().toLowerCase());
+    }
+  }
+  for (const raw of requested) {
+    const trimmed = raw.trim();
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push({ emailAddress: { address: trimmed } });
+    }
+  }
+  return merged;
+}
+
+function extractRecipientAddressesForPolicy(entries: unknown): string[] {
+  if (entries === undefined || entries === null) return [];
+  if (!Array.isArray(entries)) {
+    throw new Error('o Graph devolveu destinatários em formato inválido');
+  }
+  return entries.map((entry) => {
+    const address = (entry as { emailAddress?: { address?: unknown } })?.emailAddress?.address;
+    return typeof address === 'string' ? address : '';
+  });
 }
 
 export class EmailService {
@@ -655,6 +693,30 @@ export class EmailService {
     }
   }
 
+  private renderReplyDraftAddition(body: string, enhancedOptions?: EnhancedEmailOptions): string {
+    return enhancedOptions?.useTemplate
+      ? bodyFragment(
+          emailTemplateEngine.formatNewEmail(
+            {
+              title: enhancedOptions.emailContent?.title,
+              body,
+              signature: enhancedOptions.emailContent?.signature,
+            },
+            enhancedOptions.templateOptions || {}
+          )
+        )
+      : body;
+  }
+
+  private async createReplyDraftMessage(
+    root: string,
+    emailId: string,
+    replyAll: boolean
+  ): Promise<Message> {
+    const action = replyAll ? 'createReplyAll' : 'createReply';
+    return await this.client.api(`${root}/${encodeGraphSegment(emailId)}/${action}`).post({});
+  }
+
   /**
    * Create a reply draft inside the original conversation. Never sends.
    *
@@ -688,8 +750,7 @@ export class EmailService {
     const root = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
     let draft: Message;
     try {
-      const action = replyAll ? 'createReplyAll' : 'createReply';
-      draft = await this.client.api(`${root}/${encodeGraphSegment(emailId)}/${action}`).post({});
+      draft = await this.createReplyDraftMessage(root, emailId, replyAll);
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : 'Erro desconhecido';
       throw new Error(`Falha ao criar rascunho de resposta: ${errorMsg}`);
@@ -715,18 +776,7 @@ export class EmailService {
         throw new Error('o Graph não devolveu o corpo do rascunho');
       }
 
-      const addition = enhancedOptions?.useTemplate
-        ? bodyFragment(
-            emailTemplateEngine.formatNewEmail(
-              {
-                title: enhancedOptions.emailContent?.title,
-                body,
-                signature: enhancedOptions.emailContent?.signature,
-              },
-              enhancedOptions.templateOptions || {}
-            )
-          )
-        : body;
+      const addition = this.renderReplyDraftAddition(body, enhancedOptions);
 
       await this.client.api(draftPath).patch({
         body: {
@@ -754,22 +804,140 @@ export class EmailService {
     };
   }
 
+  private async replyToEmailValidated(
+    userEmail: string,
+    emailId: string,
+    body: string,
+    replyAll: boolean,
+    enhancedOptions?: EnhancedEmailOptions,
+    cc?: string[]
+  ): Promise<{ success: true; messageId: string }> {
+    const requestedCc = cc && cc.length > 0 ? cc : undefined;
+    // Validate caller-supplied CC and body markup before touching Graph so
+    // refused inputs never create a draft in the mailbox.
+    if (requestedCc) {
+      this.senderPolicy.assertRecipients([requestedCc]);
+    }
+    if (!enhancedOptions?.useTemplate && HIDES_HISTORY.test(body)) {
+      throw new ReplyDraftBodyError();
+    }
+    encodeGraphSegment(emailId);
+
+    const root = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
+    let draft: Message;
+    try {
+      draft = await this.createReplyDraftMessage(root, emailId, replyAll);
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Erro desconhecido';
+      throw new Error(`Falha ao responder email: ${errorMsg}`);
+    }
+
+    const draftId = draft?.id;
+    if (!draftId || draftId === emailId || draft.isDraft !== true) {
+      throw new Error(
+        'Falha ao responder email: o Graph não devolveu um rascunho novo para validação'
+      );
+    }
+
+    const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
+    const deleteDraftBestEffort = async (): Promise<void> => {
+      try {
+        await this.client.api(draftPath).delete();
+      } catch (cleanupError) {
+        console.error(
+          'Erro ao remover rascunho de resposta rejeitado:',
+          cleanupError instanceof Error ? cleanupError.message : 'Erro desconhecido'
+        );
+      }
+    };
+
+    try {
+      let history = draft.body;
+      let existingCc = draft.ccRecipients;
+      const needBody = typeof history?.content !== 'string';
+      const needCc = Boolean(requestedCc && !Array.isArray(existingCc));
+      if (needBody || needCc) {
+        const selectFields = [needBody ? 'body' : null, needCc ? 'ccRecipients' : null]
+          .filter(Boolean)
+          .join(',');
+        const fetched = await this.client.api(`${draftPath}?$select=${selectFields}`).get();
+        if (needBody) history = fetched?.body;
+        if (needCc) existingCc = fetched?.ccRecipients;
+      }
+
+      if (typeof history?.content !== 'string') {
+        throw new Error('o Graph não devolveu o corpo do rascunho');
+      }
+
+      const patchPayload: Record<string, unknown> = {
+        body: {
+          contentType: 'HTML',
+          content: prependToReplyBody(
+            { contentType: history.contentType, content: history.content },
+            this.renderReplyDraftAddition(body, enhancedOptions)
+          ),
+        },
+      };
+
+      if (requestedCc) {
+        if (existingCc !== undefined && existingCc !== null && !Array.isArray(existingCc)) {
+          throw new Error('o Graph devolveu ccRecipients em formato inválido');
+        }
+        patchPayload.ccRecipients = mergeCcRecipients(existingCc ?? [], requestedCc);
+      }
+
+      await this.client.api(draftPath).patch(patchPayload);
+
+      // Always read the draft back from Graph right before sending so the
+      // policy evaluates the exact recipient lists Graph will deliver to.
+      const verifiedDraft = await this.client
+        .api(`${draftPath}?$select=id,isDraft,toRecipients,ccRecipients,bccRecipients`)
+        .get();
+
+      if (!verifiedDraft || verifiedDraft.id !== draftId || verifiedDraft.isDraft !== true) {
+        throw new Error('o Graph não confirmou o rascunho de resposta antes do envio');
+      }
+
+      const toAddresses = extractRecipientAddressesForPolicy(verifiedDraft.toRecipients);
+      const ccAddresses = extractRecipientAddressesForPolicy(verifiedDraft.ccRecipients);
+      const bccAddresses = extractRecipientAddressesForPolicy(verifiedDraft.bccRecipients);
+
+      this.senderPolicy.assertRecipients([toAddresses, ccAddresses, bccAddresses]);
+    } catch (error) {
+      await deleteDraftBestEffort();
+      if (error instanceof RecipientNotAllowedError) {
+        throw error;
+      }
+      throw new Error(
+        `Falha ao responder email: ${error instanceof Error ? error.message : 'Erro desconhecido'}`
+      );
+    }
+
+    try {
+      await this.client.api(`${draftPath}/send`).post({});
+      return { success: true, messageId: draftId };
+    } catch (error) {
+      console.error('Erro ao responder email:', error);
+      throw new Error(
+        `Falha ao responder email: ${error instanceof Error ? error.message : 'Erro desconhecido'}`
+      );
+    }
+  }
+
   async replyToEmail(
     emailId: string,
     body: string,
     replyAll: boolean = false,
-    enhancedOptions?: EnhancedEmailOptions
+    enhancedOptions?: EnhancedEmailOptions,
+    cc?: string[]
   ): Promise<any> {
     // See sendEmail: the gate must not be reachable through the catch below.
     const userEmail = this.senderPolicy.assertReplyMailbox(this.targetUserEmail);
-    // A reply's recipients come from the original message, i.e. from the very
-    // untrusted content a recipient allowlist exists to contain, and Graph
-    // resolves them server-side where we cannot inspect them. Replying to an
-    // external sender is precisely the exfiltration path being closed, so when
-    // a recipient allowlist is configured, replying is refused rather than
-    // allowed unchecked.
+    // When a recipient allowlist is configured, stage a reply draft in the
+    // original conversation, read back every resolved recipient, and send that
+    // exact draft only if all of to/cc/bcc pass the allowlist.
     if (this.senderPolicy.restrictsRecipients) {
-      throw new ReplyDisabledError();
+      return this.replyToEmailValidated(userEmail, emailId, body, replyAll, enhancedOptions, cc);
     }
 
     try {
@@ -818,12 +986,20 @@ export class EmailService {
         }
       }
 
-      const replyMessage = {
+      const replyMessage: {
+        message: {
+          body: { contentType: string; content: string };
+          ccRecipients?: Array<{ emailAddress: { address: string } }>;
+        };
+      } = {
         message: {
           body: {
             contentType: 'HTML',
             content: replyBody,
           },
+          ...(cc && cc.length > 0
+            ? { ccRecipients: cc.map((address) => ({ emailAddress: { address } })) }
+            : {}),
         },
       };
 
