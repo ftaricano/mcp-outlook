@@ -236,4 +236,27 @@ describe('SenderPolicy.assertRecipients', () => {
     const policy = new SenderPolicy({}, { OUTLOOK_ALLOWED_RECIPIENT_DOMAINS: 'example.com' });
     expect(() => policy.assertRecipients([['a@evil.test']])).toThrow(RecipientNotAllowedError);
   });
+
+  it('refuses an empty recipient set when restricted', async () => {
+    const { redactSecrets } = await import('../../src/utils/redactSecrets.js');
+    const policy = new SenderPolicy({ allowedRecipientDomains }, {});
+    let caught: unknown;
+    try {
+      policy.assertRecipients([[], undefined, []]);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(RecipientNotAllowedError);
+    expect((caught as RecipientNotAllowedError).count).toBe(0);
+    expect(redactSecrets((caught as Error).message)).toContain('no recipients to validate');
+    expect(redactSecrets((caught as Error).message)).not.toContain('[token]');
+  });
+
+  it.each(['', 'example.com', '@example.com', 'a@evil.test@example.com', '/O=EXCHANGELABS/CN=a'])(
+    'rejects malformed or non-SMTP address %j',
+    (address) => {
+      const policy = new SenderPolicy({ allowedRecipientDomains }, {});
+      expect(() => policy.assertRecipients([[address]])).toThrow(RecipientNotAllowedError);
+    }
+  );
 });

@@ -16,9 +16,8 @@ import { join, relative } from 'node:path';
 const SRC_ROOT = new URL('../../src', import.meta.url).pathname;
 
 // Graph routes that put a message on the wire. `/send` covers the
-// `messages/{id}/send` endpoint that would let a created draft be dispatched —
-// today no such call exists, which is why `create_draft` can safely sit outside
-// the gate. If that ever changes, the draft path needs the gate too.
+// `messages/{id}/send` endpoint used by the recipient-validated reply path
+// after asserting every draft recipient against `senderPolicy`.
 // The reply path builds its route from a variable (`replyAll ? 'replyAll' :
 // 'reply'`), so the literal `/reply` never appears in the source — matching on
 // the path shape alone would leave half the gated surface unguarded. Match the
@@ -73,11 +72,12 @@ describe('outbound call sites', () => {
     const source = stripComments(readFileSync(join(SRC_ROOT, GATED_FILE), 'utf8'));
     const matches = source.match(new RegExp(OUTBOUND_ROUTE, 'g')) ?? [];
 
-    // Two paths, each naming its route twice (the `me` branch and the
-    // `/users/{mailbox}` branch): sendMail x2, reply/replyAll x2.
+    // Send routes in EmailService: sendMail x2 (`me` and `/users/{mailbox}`),
+    // reply/replyAll x2 (unrestricted reply), and `/send` x1 (validated reply
+    // draft dispatch after `assertReplyMailbox` and `assertRecipients`).
     // Changing this number means adding an outbound path — route it through
     // `senderPolicy` before updating the count.
-    expect(matches.filter((match) => !DRAFT_ONLY_ROUTE.test(match))).toHaveLength(4);
+    expect(matches.filter((match) => !DRAFT_ONLY_ROUTE.test(match))).toHaveLength(5);
     expect(matches.filter((match) => DRAFT_ONLY_ROUTE.test(match))).toHaveLength(2);
   });
 

@@ -372,6 +372,20 @@ describe('validateToolInput - empty required fields rejected', () => {
     );
     expect(validateToolInput('reply_to_email', { emailId: 'x', body: '' }).ok).toBe(false);
     expect(
+      validateToolInput('reply_to_email', {
+        emailId: 'x',
+        body: 'Reply',
+        cc: ['peer@example.com'],
+      }).ok
+    ).toBe(true);
+    expect(
+      validateToolInput('reply_to_email', {
+        emailId: 'x',
+        body: 'Reply',
+        cc: ['not-an-email'],
+      }).ok
+    ).toBe(false);
+    expect(
       validateToolInput('send_email_with_file', {
         filePath: '/tmp/f.pdf',
         to: ['a@b.com'],

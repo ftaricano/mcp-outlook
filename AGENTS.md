@@ -130,8 +130,13 @@ These are enforced by CI or by design. Don't regress them.
     `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS` is the second half of the gate and aims at a different
     threat: pinning the sender stops impersonation, bounding recipients stops exfiltration. It
     checks `to`/`cc`/`bcc` together, matches the exact domain after `@` (a subdomain does not
-    inherit its parent), and makes `reply_to_email` refuse outright — a reply's recipients come
-    from the original message, i.e. from the untrusted content the allowlist exists to contain.
+    inherit its parent), and refuses an empty recipient set. For `reply_to_email`, when this
+    allowlist is active, the service stages a reply draft in the original conversation
+    (`createReply`/`createReplyAll`), applies the body (refusing history-hiding markup without a
+    template) and optional `cc`, reads the draft back from Graph, validates every `to`/`cc`/`bcc`
+    address against the allowlist, and dispatches that exact draft (`POST /messages/{draftId}/send`)
+    only if every recipient passes — otherwise it deletes the draft without sending and throws
+    `RecipientNotAllowedError(count)` without citing addresses.
     `create_draft` and `create_reply_draft` are deliberately outside both gates: neither sends.
     A reply draft's recipients come from the original message, so they are returned to the caller. Any new outbound call site must pass them —
     `tests/security/outboundCallSites.test.ts` fails if an outbound Graph route appears outside

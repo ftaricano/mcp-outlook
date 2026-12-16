@@ -4,7 +4,8 @@
  * With application-permission credentials, a Graph token can send as *any*
  * mailbox in the tenant. "Which mailbox do we send as" is therefore an
  * authorization decision, not a routing detail, and both outbound paths
- * (`sendMail` and `reply`/`replyAll`) pass through this single gate.
+ * (`sendMail`, `reply`/`replyAll`, and validated reply draft `send`) pass
+ * through this single gate.
  *
  * Defence in depth only. The authoritative restriction is an Exchange
  * `ApplicationAccessPolicy` bound to a send-only app registration: a process
@@ -90,19 +91,12 @@ export function parseAllowedSenders(raw: string | undefined): readonly string[] 
 export class RecipientNotAllowedError extends Error {
   // Names no variable, for the same redaction reason as SenderNotAllowedError.
   constructor(public readonly count: number) {
-    super(`Recipients not allowed: ${count} address(es) outside the recipient domain allowlist`);
+    super(
+      count === 0
+        ? 'Recipients not allowed: no recipients to validate against the recipient domain allowlist'
+        : `Recipients not allowed: ${count} address(es) outside the recipient domain allowlist`
+    );
     this.name = 'RecipientNotAllowedError';
-  }
-}
-
-export class ReplyDisabledError extends Error {
-  // Replying is refused wholesale while a recipient allowlist is set, so this
-  // is not a recipient-count failure. Reusing RecipientNotAllowedError(0) here
-  // printed "0 address(es) outside the allowlist" alongside a refusal, which
-  // reads as a contradiction and hides the actual rule.
-  constructor() {
-    super('Reply is disabled while an outbound recipient domain allowlist is set');
-    this.name = 'ReplyDisabledError';
   }
 }
 
@@ -190,8 +184,13 @@ export class SenderPolicy {
     if (this.allowedRecipientDomains.length === 0) return;
 
     const addresses = recipients.flatMap((group) => group ?? []);
+    if (addresses.length === 0) throw new RecipientNotAllowedError(0);
+
     const rejected = addresses.filter((address) => {
-      const domain = address.trim().toLowerCase().split('@').pop() ?? '';
+      const trimmed = address.trim().toLowerCase();
+      const at = trimmed.indexOf('@');
+      if (at <= 0 || at !== trimmed.lastIndexOf('@')) return true;
+      const domain = trimmed.slice(at + 1);
       return !this.allowedRecipientDomains.includes(domain);
     });
 
