@@ -5,6 +5,7 @@ import { PathGuard } from '../security/pathGuard.js';
 
 const MAX_FILESYSTEM_NAME_BYTES = 255;
 const TEMP_UUID_CHARS = 36;
+export const MAX_FILE_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15MB per file
 
 function truncateUtf8(value: string, maxBytes: number): string {
   let result = '';
@@ -392,6 +393,75 @@ export class FileManager {
       fileCount: files.length,
       totalSize,
     };
+  }
+
+  /**
+   * Validates and reads a local file through pathGuard + O_NOFOLLOW + O_NONBLOCK
+   * so callers can preflight all attachments fail-closed before contacting Graph.
+   */
+  readFileForAttachment(
+    filePath: string,
+    remainingBudgetBytes: number = MAX_FILE_ATTACHMENT_BYTES
+  ): {
+    safePath: string;
+    fileIdentity: string;
+    name: string;
+    contentType: string;
+    size: number;
+    buffer: Buffer;
+  } {
+    const safePath = this.pathGuard.resolveSafe(filePath, 'read');
+    const posixFlags =
+      process.platform === 'win32'
+        ? 0
+        : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const fd = fs.openSync(safePath, fs.constants.O_RDONLY | posixFlags);
+    try {
+      const stats = fs.fstatSync(fd, { bigint: true });
+      if (!stats.isFile()) {
+        throw new Error(`Arquivo inválido (não é arquivo regular): ${path.basename(safePath)}`);
+      }
+      if (stats.size === 0n) {
+        throw new Error(`Arquivo está vazio (0 bytes): ${path.basename(safePath)}`);
+      }
+      if (stats.size > BigInt(MAX_FILE_ATTACHMENT_BYTES)) {
+        const sizeMb = (Number(stats.size) / (1024 * 1024)).toFixed(2);
+        throw new Error(
+          `Arquivo muito grande (${path.basename(safePath)}): ${sizeMb}MB. Limite: 15MB`
+        );
+      }
+      const fileSize = Number(stats.size);
+      if (fileSize > remainingBudgetBytes) {
+        throw new Error(
+          `Tamanho total dos anexos excede o limite de 25MB ao incluir ${path.basename(safePath)}`
+        );
+      }
+      const buffer = Buffer.alloc(fileSize);
+      let offset = 0;
+      while (offset < fileSize) {
+        const bytesRead = fs.readSync(fd, buffer, offset, fileSize - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      if (offset !== fileSize) {
+        throw new Error(`Leitura incompleta do arquivo: ${path.basename(safePath)}`);
+      }
+      const probe = Buffer.alloc(1);
+      if (fs.readSync(fd, probe, 0, 1, fileSize) > 0) {
+        throw new Error(`Arquivo alterado durante a leitura: ${path.basename(safePath)}`);
+      }
+      const fileIdentity = stats.ino !== 0n ? `${stats.dev}:${stats.ino}` : safePath.toLowerCase();
+      return {
+        safePath,
+        fileIdentity,
+        name: path.basename(safePath),
+        contentType: this.detectContentType(safePath),
+        size: fileSize,
+        buffer,
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   /**

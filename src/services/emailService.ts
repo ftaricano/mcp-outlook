@@ -10,7 +10,7 @@ import {
   EmailTemplateOptions,
   EmailContent,
 } from '../templates/emailTemplates.js';
-import { FileManager } from './fileManager.js';
+import { FileManager, MAX_FILE_ATTACHMENT_BYTES } from './fileManager.js';
 import { CacheManager } from './cacheManager.js';
 import { GraphOptimizer } from './graphOptimizer.js';
 import { ParallelProcessor } from './parallelProcessor.js';
@@ -116,6 +116,69 @@ export class ReplyDraftBodyError extends Error {
 type GraphRecipientEntry = {
   emailAddress?: { name?: string | null; address?: string | null } | null;
 };
+
+interface PreparedDraftAttachment {
+  name: string;
+  contentType: string;
+  buffer: Buffer;
+  base64?: string;
+}
+
+// 3 MB decimal keeps Base64 (4,000,000 B) + JSON envelope below Graph's 4 MiB request cap.
+export const MAX_INLINE_ATTACHMENT_BYTES = 3_000_000;
+export const MAX_SEND_FILE_ATTACHMENTS = 10;
+export const MAX_TOTAL_FILE_ATTACHMENTS_BYTES = 25 * 1024 * 1024; // 25MB aggregate limit
+// Graph upload sessions require chunk sizes to be a multiple of 320 KiB and <= 4 MiB.
+const UPLOAD_SESSION_CHUNK_BYTES = 9 * 320 * 1024;
+const UPLOAD_SESSION_CHUNK_TIMEOUT_MS = 60_000;
+const ALLOWED_UPLOAD_HOST_SUFFIXES = [
+  '.office.com',
+  '.office365.com',
+  '.microsoft.com',
+  '.microsoftonline.com',
+];
+
+function validateUploadSessionUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('o Graph não devolveu uploadUrl para a sessão de anexo');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('uploadUrl de anexo inválida');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const hasEmptyLabel = host.startsWith('.') || host.endsWith('.') || host.includes('..');
+  const allowedHost =
+    !hasEmptyLabel &&
+    ALLOWED_UPLOAD_HOST_SUFFIXES.some(
+      (suffix) => host.length > suffix.length && host.endsWith(suffix)
+    );
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.port !== '' ||
+    parsed.username ||
+    parsed.password ||
+    !allowedHost
+  ) {
+    throw new Error('uploadUrl de anexo fora dos domínios Microsoft permitidos');
+  }
+  return parsed.toString();
+}
+
+function isDefinitePreSendRejection(error: unknown): boolean {
+  const err = error as { statusCode?: unknown; status?: unknown };
+  const status = typeof err?.statusCode === 'number' ? err.statusCode : err?.status;
+  return (
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 404 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
 
 function mergeCcRecipients(
   existing: readonly GraphRecipientEntry[],
@@ -435,6 +498,179 @@ export class EmailService {
     }
   }
 
+  private async deleteDraftBestEffort(draftPath: string, label: string): Promise<void> {
+    try {
+      await this.client.api(draftPath).delete();
+    } catch (cleanupError) {
+      console.error(
+        `Erro ao remover ${label}:`,
+        cleanupError instanceof Error ? cleanupError.message : 'Erro desconhecido'
+      );
+    }
+  }
+
+  private async deleteDraftIfStillDraft(draftPath: string, label: string): Promise<void> {
+    try {
+      const state = await this.client.api(`${draftPath}?$select=isDraft`).get();
+      if (state?.isDraft !== true) {
+        return;
+      }
+    } catch {
+      // Fail-closed: if we cannot prove the item is still a draft, never delete it
+      // because under ImmutableId it may already have moved to Sent Items.
+      return;
+    }
+    await this.deleteDraftBestEffort(draftPath, label);
+  }
+
+  /** Only call after senderPolicy has authorized mailbox and recipients. */
+  private async dispatchDraftSend(draftPath: string, noRetry = false): Promise<void> {
+    const request = this.client.api(`${draftPath}/send`);
+    if (noRetry && typeof request.middlewareOptions === 'function') {
+      request.middlewareOptions([
+        new RetryHandlerOptions(undefined, 0),
+        new RedirectHandlerOptions(0),
+      ]);
+    }
+    await request.post({});
+  }
+
+  private async attachPreparedToDraft(
+    draftPath: string,
+    attachment: PreparedDraftAttachment
+  ): Promise<void> {
+    if (attachment.buffer.length <= MAX_INLINE_ATTACHMENT_BYTES) {
+      await this.client.api(`${draftPath}/attachments`).post({
+        '@odata.type': '#microsoft.graph.fileAttachment',
+        name: attachment.name,
+        contentType: attachment.contentType,
+        contentBytes: attachment.base64 ?? attachment.buffer.toString('base64'),
+      });
+      return;
+    }
+
+    const session = await this.client.api(`${draftPath}/attachments/createUploadSession`).post({
+      AttachmentItem: {
+        attachmentType: 'file',
+        name: attachment.name,
+        size: attachment.buffer.length,
+        contentType: attachment.contentType,
+      },
+    });
+    const uploadUrl = validateUploadSessionUrl(session?.uploadUrl);
+    const total = attachment.buffer.length;
+    for (let start = 0; start < total; start += UPLOAD_SESSION_CHUNK_BYTES) {
+      const end = Math.min(start + UPLOAD_SESSION_CHUNK_BYTES, total) - 1;
+      const chunk = attachment.buffer.subarray(start, end + 1);
+      const res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(chunk.length),
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+        },
+        body: new Uint8Array(chunk),
+        redirect: 'error',
+        signal: AbortSignal.timeout(UPLOAD_SESSION_CHUNK_TIMEOUT_MS),
+      });
+      try {
+        if (!res.ok) {
+          throw new Error(`Upload session falhou no bloco ${start}-${end} (HTTP ${res.status})`);
+        }
+      } finally {
+        await res.body?.cancel().catch(() => undefined);
+      }
+    }
+  }
+
+  private buildNewMessagePayload(
+    to: string[],
+    subject: string,
+    body: string,
+    cc?: string[],
+    bcc?: string[],
+    enhancedOptions?: EnhancedEmailOptions,
+    attachmentNames?: string[]
+  ): Record<string, unknown> {
+    let emailBody = body;
+
+    if (enhancedOptions?.useTemplate) {
+      console.error('🎨 Aplicando template HTML elegante...');
+      const emailContent: EmailContent = {
+        title: enhancedOptions.emailContent?.title,
+        body,
+        signature: enhancedOptions.emailContent?.signature,
+        attachmentList: attachmentNames,
+      };
+      emailBody = emailTemplateEngine.formatNewEmail(
+        emailContent,
+        enhancedOptions.templateOptions || {}
+      );
+      const validation = emailTemplateEngine.validateTemplate(emailBody);
+      if (!validation.valid) {
+        console.warn('⚠️  Template warnings:', validation.warnings.join(', '));
+      } else {
+        console.error('✅ Template validado com sucesso');
+      }
+    }
+
+    return {
+      subject,
+      body: { contentType: 'HTML', content: emailBody },
+      toRecipients: to.map((email) => ({ emailAddress: { address: email } })),
+      ccRecipients: cc ? cc.map((email) => ({ emailAddress: { address: email } })) : [],
+      bccRecipients: bcc ? bcc.map((email) => ({ emailAddress: { address: email } })) : [],
+    };
+  }
+
+  /**
+   * Stage a draft with ImmutableId, attach all payloads, and dispatch it.
+   * Any attachment failure deletes the draft before throwing so no partial
+   * email is sent and no orphan draft remains.
+   */
+  private async sendDraftWithAttachments(
+    userEmail: string,
+    draftPayload: Record<string, unknown>,
+    attachments: PreparedDraftAttachment[]
+  ): Promise<string> {
+    const root = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
+    const baseRequest = this.client.api(root);
+    const createRequest =
+      typeof baseRequest.header === 'function'
+        ? baseRequest.header('Prefer', 'IdType="ImmutableId"')
+        : baseRequest;
+    const draft = await createRequest.post(draftPayload);
+    const draftId = typeof draft?.id === 'string' && draft.id.length > 0 ? draft.id : undefined;
+    if (!draftId || draft.isDraft === false) {
+      throw new Error('o Graph não devolveu um rascunho válido para envio');
+    }
+
+    const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
+    if (attachments.length > 0) {
+      try {
+        for (const attachment of attachments) {
+          await this.attachPreparedToDraft(draftPath, attachment);
+        }
+      } catch (error) {
+        await this.deleteDraftBestEffort(draftPath, 'rascunho com falha de anexo');
+        throw error;
+      }
+    }
+
+    try {
+      await this.dispatchDraftSend(draftPath, true);
+      return draftId;
+    } catch (error) {
+      // Only delete on definite 4xx pre-send rejection AND after confirming via
+      // Graph that isDraft is still true (under ImmutableId, an already-sent
+      // item in Sent Items shares the same id with isDraft === false).
+      if (isDefinitePreSendRejection(error)) {
+        await this.deleteDraftIfStillDraft(draftPath, 'rascunho rejeitado no envio');
+      }
+      throw error;
+    }
+  }
+
   // Funcionalidades de Envio de Email
   async sendEmail(
     to: string[],
@@ -444,7 +680,7 @@ export class EmailService {
     bcc?: string[],
     attachments?: EmailAttachment[],
     enhancedOptions?: EnhancedEmailOptions,
-    transportOptions?: { noRetry?: boolean }
+    transportOptions?: { noRetry?: boolean; directSend?: boolean }
   ): Promise<any> {
     // Outside the try on purpose: the catch below rewrites errors into attachment
     // and transport advice, which would disguise a refused sender as a transient
@@ -453,119 +689,90 @@ export class EmailService {
     this.senderPolicy.assertRecipients([to, cc, bcc]);
 
     try {
-      const apiPath = userEmail === 'me' ? '/me/sendMail' : `/users/${userEmail}/sendMail`;
+      const baseMessage = this.buildNewMessagePayload(
+        to,
+        subject,
+        body,
+        cc,
+        bcc,
+        enhancedOptions,
+        attachments?.map((att) => att.name)
+      );
 
-      // Preparar conteúdo do email com template se solicitado
-      let emailBody = body;
-
-      if (enhancedOptions?.useTemplate) {
-        console.error('🎨 Aplicando template HTML elegante...');
-
-        const emailContent: EmailContent = {
-          title: enhancedOptions.emailContent?.title,
-          body: body,
-          signature: enhancedOptions.emailContent?.signature,
-          attachmentList: attachments?.map((att) => att.name),
-        };
-
-        emailBody = emailTemplateEngine.formatNewEmail(
-          emailContent,
-          enhancedOptions.templateOptions || {}
-        );
-
-        // Validar template
-        const validation = emailTemplateEngine.validateTemplate(emailBody);
-        if (!validation.valid) {
-          console.warn('⚠️  Template warnings:', validation.warnings.join(', '));
-        } else {
-          console.error('✅ Template validado com sucesso');
-        }
-      }
-
-      const message: any = {
-        message: {
-          subject: subject,
-          body: {
-            contentType: 'HTML',
-            content: emailBody,
-          },
-          toRecipients: to.map((email) => ({ emailAddress: { address: email } })),
-          ccRecipients: cc ? cc.map((email) => ({ emailAddress: { address: email } })) : [],
-          bccRecipients: bcc ? bcc.map((email) => ({ emailAddress: { address: email } })) : [],
-        },
-      };
-
-      // Adicionar anexos se fornecidos
+      const preparedAttachments: PreparedDraftAttachment[] = [];
       if (attachments && attachments.length > 0) {
         console.error(`📎 Processando ${attachments.length} anexo(s) para Microsoft Graph...`);
-
-        const processedAttachments = [];
-
         for (let i = 0; i < attachments.length; i++) {
           const attachment = attachments[i];
-          console.error(`   ${i + 1}. Processando "${attachment.name}"`);
-
-          // Validar e preparar Base64 para Microsoft Graph API (preservando integridade)
           const cleanBase64 = this.cleanBase64ForMSGraph(attachment.content);
-
-          // Verificar se o arquivo foi modificado
-          if (cleanBase64.length !== attachment.content.length) {
-            console.error(
-              `   ⚠️  Arquivo foi modificado: ${attachment.content.length} → ${cleanBase64.length} chars`
-            );
-          } else {
-            console.error(`   ✅ Arquivo preservado intacto: ${cleanBase64.length} chars`);
-          }
-
-          // Validar tamanho real do arquivo decodificado
-          let decodedSize: number;
+          let buffer: Buffer;
           try {
-            const buffer = Buffer.from(cleanBase64, 'base64');
-            decodedSize = buffer.length;
+            buffer = Buffer.from(cleanBase64, 'base64');
           } catch (error) {
             throw new Error(
               `Anexo "${attachment.name}" tem Base64 inválido: ${error instanceof Error ? error.message : 'formato incorreto'}`
             );
           }
-
-          if (decodedSize > 15 * 1024 * 1024) {
-            // 15MB limit
+          if (buffer.length > MAX_FILE_ATTACHMENT_BYTES) {
             throw new Error(
-              `Anexo "${attachment.name}" muito grande: ${(decodedSize / (1024 * 1024)).toFixed(2)}MB. Limite: 15MB`
+              `Anexo "${attachment.name}" muito grande: ${(buffer.length / (1024 * 1024)).toFixed(2)}MB. Limite: 15MB`
             );
           }
-
-          console.error(
-            `   ✅ "${attachment.name}" - ${(decodedSize / 1024).toFixed(1)}KB - ${attachment.contentType}`
-          );
-
-          processedAttachments.push({
-            '@odata.type': '#microsoft.graph.fileAttachment',
+          preparedAttachments.push({
             name: attachment.name,
             contentType: attachment.contentType,
-            contentBytes: cleanBase64,
+            buffer,
+            base64: cleanBase64,
           });
         }
-
-        message.message.attachments = processedAttachments;
-        console.error('✅ Todos os anexos processados e prontos para Microsoft Graph');
       }
 
-      console.error('📧 Enviando email...');
-      const request = this.client.api(apiPath);
-      if (transportOptions?.noRetry === true) {
-        request.middlewareOptions([
-          new RetryHandlerOptions(undefined, 0),
-          new RedirectHandlerOptions(0),
-        ]);
+      if (transportOptions?.noRetry === true || transportOptions?.directSend === true) {
+        const apiPath = userEmail === 'me' ? '/me/sendMail' : `/users/${userEmail}/sendMail`;
+        const message: Record<string, unknown> = {
+          message: {
+            ...baseMessage,
+            ...(preparedAttachments.length > 0
+              ? {
+                  attachments: preparedAttachments.map((att) => ({
+                    '@odata.type': '#microsoft.graph.fileAttachment',
+                    name: att.name,
+                    contentType: att.contentType,
+                    contentBytes: att.base64 ?? att.buffer.toString('base64'),
+                  })),
+                }
+              : {}),
+          },
+        };
+        console.error('📧 Enviando email...');
+        const request = this.client.api(apiPath);
+        if (transportOptions?.noRetry === true) {
+          request.middlewareOptions([
+            new RetryHandlerOptions(undefined, 0),
+            new RedirectHandlerOptions(0),
+          ]);
+        }
+        const response = await request.post(message);
+        console.error('✅ Email enviado com sucesso');
+        return {
+          success: true,
+          messageId: response?.id,
+          attachmentsCount: preparedAttachments.length,
+        };
       }
-      const response = await request.post(message);
+
+      console.error('📧 Enviando email via rascunho...');
+      const draftId = await this.sendDraftWithAttachments(
+        userEmail,
+        baseMessage,
+        preparedAttachments
+      );
       console.error('✅ Email enviado com sucesso');
 
       return {
         success: true,
-        messageId: response?.id,
-        attachmentsCount: attachments?.length || 0,
+        messageId: draftId,
+        attachmentsCount: preparedAttachments.length,
       };
     } catch (error) {
       console.error('❌ Erro ao enviar email:', error);
@@ -840,16 +1047,6 @@ export class EmailService {
     }
 
     const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
-    const deleteDraftBestEffort = async (): Promise<void> => {
-      try {
-        await this.client.api(draftPath).delete();
-      } catch (cleanupError) {
-        console.error(
-          'Erro ao remover rascunho de resposta rejeitado:',
-          cleanupError instanceof Error ? cleanupError.message : 'Erro desconhecido'
-        );
-      }
-    };
 
     try {
       let history = draft.body;
@@ -904,7 +1101,7 @@ export class EmailService {
 
       this.senderPolicy.assertRecipients([toAddresses, ccAddresses, bccAddresses]);
     } catch (error) {
-      await deleteDraftBestEffort();
+      await this.deleteDraftBestEffort(draftPath, 'rascunho de resposta rejeitado');
       if (error instanceof RecipientNotAllowedError) {
         throw error;
       }
@@ -914,7 +1111,7 @@ export class EmailService {
     }
 
     try {
-      await this.client.api(`${draftPath}/send`).post({});
+      await this.dispatchDraftSend(draftPath);
       return { success: true, messageId: draftId };
     } catch (error) {
       console.error('Erro ao responder email:', error);
@@ -1818,13 +2015,14 @@ export class EmailService {
   }
 
   /**
-   * Função híbrida simplificada: envia email com anexo já baixado do disco
+   * Função híbrida: envia email com um ou mais anexos lidos do disco.
    *
-   * See sendEmailFromAttachment: a sender refused by `senderPolicy` throws
-   * instead of surfacing through the `error` field.
+   * Fail-closed: valida senderPolicy e TODOS os arquivos via pathGuard + limites
+   * antes de criar rascunho ou chamar o Graph; se algum anexo falhar após criar
+   * o rascunho, remove o rascunho e não envia e-mail parcial.
    */
   async sendEmailWithFileAttachment(
-    filePath: string,
+    filePathOrPaths: string | string[],
     to: string[],
     subject: string,
     body: string,
@@ -1842,53 +2040,96 @@ export class EmailService {
       size: number;
       contentType: string;
     };
+    attachments?: Array<{
+      filePath: string;
+      name: string;
+      size: number;
+      contentType: string;
+    }>;
     error?: string;
   }> {
-    // See sendEmailFromAttachment: fail before encoding a file we may not send.
-    this.senderPolicy.resolveSendMailbox(this.targetUserEmail);
+    // See sendEmailFromAttachment: fail before reading any file we may not send.
+    const userEmail = this.senderPolicy.resolveSendMailbox(this.targetUserEmail);
     this.senderPolicy.assertRecipients([to, options.cc, options.bcc]);
 
     try {
-      console.error('📎 Enviando email com arquivo do disco...');
-      console.error(`   Arquivo: ${filePath}`);
-      console.error(`   Destinatários: ${to.join(', ')}`);
-
-      // 1. Codificar arquivo
-      const encodingResult = await this.fileManager.encodeFileForEmailAttachment(filePath);
-
-      if (!encodingResult.success) {
-        throw new Error(`Falha na codificação: ${encodingResult.error}`);
+      const requestedPaths = Array.isArray(filePathOrPaths) ? filePathOrPaths : [filePathOrPaths];
+      if (requestedPaths.length === 0) {
+        throw new Error('Informe ao menos um arquivo para anexar');
+      }
+      if (requestedPaths.length > MAX_SEND_FILE_ATTACHMENTS) {
+        throw new Error(
+          `Muitos arquivos: ${requestedPaths.length}. Limite máximo: ${MAX_SEND_FILE_ATTACHMENTS}`
+        );
+      }
+      if (requestedPaths.length > 1 && options.customFilename) {
+        throw new Error('customFilename não pode ser usado com múltiplos arquivos');
       }
 
-      // 2. Preparar anexo
-      const attachmentForEmail: EmailAttachment = {
-        name: options.customFilename || encodingResult.name,
-        contentType: encodingResult.contentType,
-        content: encodingResult.content,
-        size: encodingResult.size,
-      };
+      // 1. Preflight ALL files via pathGuard + O_NOFOLLOW + O_NONBLOCK + limits BEFORE touching Graph.
+      const seenFiles = new Set<string>();
+      const prepared: Array<PreparedDraftAttachment & { filePath: string; size: number }> = [];
+      let totalBytes = 0;
 
-      // 3. Enviar email
-      const sendResult = await this.sendEmail(
+      for (const requestedPath of requestedPaths) {
+        const remainingBudget = MAX_TOTAL_FILE_ATTACHMENTS_BYTES - totalBytes;
+        const file = this.fileManager.readFileForAttachment(requestedPath, remainingBudget);
+        if (seenFiles.has(file.fileIdentity)) {
+          throw new Error(`Arquivo duplicado na lista de anexos: ${file.name}`);
+        }
+        seenFiles.add(file.fileIdentity);
+        totalBytes += file.size;
+        if (totalBytes > MAX_TOTAL_FILE_ATTACHMENTS_BYTES) {
+          throw new Error(
+            `Tamanho total dos anexos (${(totalBytes / (1024 * 1024)).toFixed(2)}MB) excede o limite de 25MB`
+          );
+        }
+        prepared.push({
+          filePath: requestedPath,
+          name:
+            requestedPaths.length === 1 && options.customFilename
+              ? options.customFilename
+              : file.name,
+          contentType: file.contentType,
+          size: file.size,
+          buffer: file.buffer,
+        });
+      }
+
+      // 2. Stage draft, attach all files (inline <=3MB, upload session >3MB), and send.
+      const baseMessage = this.buildNewMessagePayload(
         to,
         subject,
         body,
         options.cc,
         options.bcc,
-        [attachmentForEmail],
-        options.enhancedOptions
+        options.enhancedOptions,
+        prepared.map((att) => att.name)
       );
+      const draftId = await this.sendDraftWithAttachments(userEmail, baseMessage, prepared);
+      const sendResult = {
+        success: true,
+        messageId: draftId,
+        attachmentsCount: prepared.length,
+      };
 
-      console.error('✅ Email enviado com anexo do disco');
+      console.error(`✅ Email enviado com ${prepared.length} anexo(s) do disco`);
 
+      const attachmentsMeta = prepared.map(({ filePath, name, size, contentType }) => ({
+        filePath,
+        name,
+        size,
+        contentType,
+      }));
       return {
         success: true,
         sendResult,
         attachmentInfo: {
-          name: attachmentForEmail.name,
-          size: attachmentForEmail.size || 0,
-          contentType: attachmentForEmail.contentType,
+          name: attachmentsMeta[0].name,
+          size: attachmentsMeta[0].size,
+          contentType: attachmentsMeta[0].contentType,
         },
+        attachments: attachmentsMeta,
       };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';

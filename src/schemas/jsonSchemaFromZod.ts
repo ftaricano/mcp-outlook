@@ -45,7 +45,7 @@ const toolDescriptions: Record<string, string> = {
   send_email_from_attachment:
     'Função híbrida: baixa anexo de um email e envia em novo email (solução para limitações do MCP)',
   send_email_with_file:
-    'Envia email com arquivo do disco como anexo (sem transferência Base64 via MCP)',
+    'Envia email com um (filePath) ou múltiplos (filePaths) arquivos do disco como anexos (sem transferência Base64 via MCP)',
 
   // Folder Management
   list_folders: 'Lista todas as pastas de email do usuário com opção de incluir subpastas',

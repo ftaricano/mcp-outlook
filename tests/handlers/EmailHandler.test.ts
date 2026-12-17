@@ -69,5 +69,41 @@ describe('EmailHandler.handleReplyToEmail', () => {
     expect(replyToEmail).toHaveBeenCalledWith('msg-1', 'Reply body', true, undefined, [
       'peer@example.test',
     ]);
+    expect(result.content[0].text).toContain('Message ID: draft-1');
+  });
+
+  it('never prints undefined when send_email or reply_to_email lacks a Graph messageId', async () => {
+    const sendEmail = vi.fn().mockResolvedValue({ success: true, messageId: undefined });
+    const replyToEmail = vi.fn().mockResolvedValue({ success: true, messageId: undefined });
+    const handler = new EmailHandler({ sendEmail, replyToEmail } as never, {} as never);
+
+    const sent = await handler.handleSendEmail({
+      to: ['recipient@example.test'],
+      subject: 'Fixture',
+      body: 'Body',
+      noRetry: true,
+    });
+    expect(sent.isError).toBeFalsy();
+    expect(sent.content[0].text).not.toContain('undefined');
+    expect(sent.content[0].text).toContain('Message ID: indisponível');
+
+    const replied = await handler.handleReplyToEmail({ emailId: 'msg-1', body: 'Reply' });
+    expect(replied.isError).toBeFalsy();
+    expect(replied.content[0].text).not.toContain('undefined');
+    expect(replied.content[0].text).toContain('Message ID: indisponível');
+  });
+
+  it('prints the real Message ID returned by send_email', async () => {
+    const sendEmail = vi.fn().mockResolvedValue({ success: true, messageId: 'AAMkRealId123' });
+    const handler = new EmailHandler({ sendEmail } as never, {} as never);
+
+    const sent = await handler.handleSendEmail({
+      to: ['recipient@example.test'],
+      subject: 'Fixture',
+      body: 'Body',
+    });
+    expect(sent.isError).toBeFalsy();
+    expect(sent.content[0].text).toContain('Message ID: AAMkRealId123');
+    expect(sent.content[0].text).not.toContain('undefined');
   });
 });

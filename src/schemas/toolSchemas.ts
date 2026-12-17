@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PLAIN_TEXT_HARD_MAX_BYTES } from '../utils/plainTextSanitizer.js';
+import { MAX_SEND_FILE_ATTACHMENTS } from '../services/emailService.js';
 
 /**
  * Runtime validation schemas for all 42 MCP tool inputs.
@@ -269,19 +270,60 @@ const sendEmailFromAttachmentSchema = z.object({
   customFilename: z.string().optional(),
 });
 
-const sendEmailWithFileSchema = z.object({
-  filePath: nonEmptyString,
-  to: emailAddressList,
-  subject: nonEmptyString,
-  body: nonEmptyString,
-  cc: z.array(emailAddress).optional(),
-  bcc: z.array(emailAddress).optional(),
-  useTemplate: z.boolean().optional(),
-  templateTheme: templateTheme.optional(),
-  // see note on sendEmailFromAttachmentSchema above
-  ...templateCustomizationShape,
-  customFilename: z.string().optional(),
-});
+const trimmedNonEmptyPath = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0, { message: 'file path must not be blank' });
+
+const sendEmailWithFileSchema = z
+  .object({
+    filePath: trimmedNonEmptyPath.optional(),
+    filePaths: z.array(trimmedNonEmptyPath).min(1).max(MAX_SEND_FILE_ATTACHMENTS).optional(),
+    to: emailAddressList,
+    subject: nonEmptyString,
+    body: nonEmptyString,
+    cc: z.array(emailAddress).optional(),
+    bcc: z.array(emailAddress).optional(),
+    useTemplate: z.boolean().optional(),
+    templateTheme: templateTheme.optional(),
+    // see note on sendEmailFromAttachmentSchema above
+    ...templateCustomizationShape,
+    customFilename: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasSingle = data.filePath !== undefined;
+    const hasMany = data.filePaths !== undefined;
+    if (hasSingle === hasMany) {
+      ctx.addIssue({
+        code: 'custom',
+        path: hasSingle ? ['filePaths'] : ['filePath'],
+        message: hasSingle
+          ? 'Provide either filePath or filePaths, not both'
+          : 'Either filePath or filePaths is required',
+      });
+    }
+    if (data.filePaths) {
+      const seen = new Set<string>();
+      for (let i = 0; i < data.filePaths.length; i++) {
+        const key = data.filePaths[i].trim();
+        if (seen.has(key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['filePaths', i],
+            message: 'Duplicate file path in filePaths',
+          });
+        }
+        seen.add(key);
+      }
+      if (data.filePaths.length > 1 && data.customFilename) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['customFilename'],
+          message: 'customFilename cannot be used with multiple filePaths',
+        });
+      }
+    }
+  });
 
 // ---------------------------------------------------------------------------
 // 4. Folder Management (7 tools)

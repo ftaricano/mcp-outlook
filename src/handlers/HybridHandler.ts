@@ -91,6 +91,7 @@ export class HybridHandler extends BaseHandler {
   async handleSendEmailWithFile(args: any): Promise<HandlerResult> {
     const {
       filePath,
+      filePaths,
       to,
       subject,
       body,
@@ -101,11 +102,13 @@ export class HybridHandler extends BaseHandler {
       customFilename,
     } = args;
 
-    console.error(`📎 Enviando email com arquivo do disco: ${filePath}`);
+    const filesInput: string | string[] = filePaths ?? filePath;
+    const filesCount = Array.isArray(filesInput) ? filesInput.length : 1;
+    console.error(`📎 Enviando email com ${filesCount} arquivo(s) do disco`);
 
     try {
       const result = await this.emailService.sendEmailWithFileAttachment(
-        filePath,
+        filesInput,
         to,
         subject,
         body,
@@ -126,29 +129,49 @@ export class HybridHandler extends BaseHandler {
         return this.formatError(`Erro no envio com arquivo: ${result.error}`);
       }
 
-      let resultText = `✅ Email enviado com arquivo do disco!\n\n`;
+      const attachments =
+        result.attachments && result.attachments.length > 0
+          ? result.attachments
+          : result.attachmentInfo?.name
+            ? [
+                {
+                  filePath: typeof filesInput === 'string' ? filesInput : filesInput[0],
+                  ...result.attachmentInfo,
+                },
+              ]
+            : [];
+
+      let resultText =
+        attachments.length > 1
+          ? `✅ Email enviado com ${attachments.length} arquivos do disco!\n\n`
+          : `✅ Email enviado com arquivo do disco!\n\n`;
       resultText += `📧 Detalhes do envio:\n`;
       resultText += `   Para: ${Array.isArray(to) ? to.join(', ') : to}\n`;
       resultText += `   Assunto: ${subject}\n`;
       if (cc) resultText += `   CC: ${Array.isArray(cc) ? cc.join(', ') : cc}\n`;
       if (bcc) resultText += `   BCC: ${Array.isArray(bcc) ? bcc.join(', ') : bcc}\n\n`;
 
-      if (result.attachmentInfo) {
+      if (attachments.length === 1) {
+        const [att] = attachments;
         resultText += `📎 Arquivo anexado:\n`;
-        resultText += `   Origem: ${filePath}\n`;
-        resultText += `   Nome: ${result.attachmentInfo.name}\n`;
-        resultText += `   Tamanho: ${(result.attachmentInfo.size / 1024).toFixed(2)}KB\n`;
-        resultText += `   Tipo: ${result.attachmentInfo.contentType}\n\n`;
+        resultText += `   Origem: ${att.filePath}\n`;
+        resultText += `   Nome: ${att.name}\n`;
+        resultText += `   Tamanho: ${(att.size / 1024).toFixed(2)}KB\n`;
+        resultText += `   Tipo: ${att.contentType}\n\n`;
+      } else if (attachments.length > 1) {
+        const totalKb = attachments.reduce((sum, att) => sum + att.size, 0) / 1024;
+        resultText += `📎 Arquivos anexados (${attachments.length}, ${totalKb.toFixed(2)}KB total):\n`;
+        for (const att of attachments) {
+          resultText += `   • ${att.name} (${(att.size / 1024).toFixed(2)}KB, ${att.contentType})\n`;
+        }
+        resultText += '\n';
       }
 
-      resultText += `🔄 Processo direto:\n`;
-      resultText += `   1. Leitura do arquivo do disco ✅\n`;
-      resultText += `   2. Codificação Base64 ✅\n`;
-      resultText += `   3. Envio como anexo ✅\n\n`;
-
-      if (result.sendResult?.messageId) {
-        resultText += `📬 Message ID: ${result.sendResult.messageId}`;
-      }
+      const msgId = result.sendResult?.messageId;
+      resultText +=
+        typeof msgId === 'string' && msgId.trim().length > 0
+          ? `📬 Message ID: ${msgId}`
+          : `📬 Message ID: indisponível (Graph API não retornou ID)`;
 
       return this.formatSuccess(resultText);
     } catch (error) {

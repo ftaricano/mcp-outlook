@@ -133,7 +133,7 @@ export class EmailHandler extends BaseHandler {
           `${validatedArgs.cc ? `CC: ${validatedArgs.cc.join(', ')}\n` : ''}` +
           `${validatedArgs.bcc ? `BCC: ${validatedArgs.bcc.join(', ')}\n` : ''}` +
           `${attachmentInfo}${attachmentDetails}\n\n` +
-          `Message ID: ${result.messageId}`
+          this.formatMessageIdLine(result.messageId)
       );
     } catch (error) {
       return this.formatError('Erro ao enviar email', error);
@@ -276,11 +276,17 @@ export class EmailHandler extends BaseHandler {
       );
 
       return this.formatSuccess(
-        `✅ Resposta enviada com sucesso!\n\n` + `Message ID: ${result.messageId}`
+        `✅ Resposta enviada com sucesso!\n\n` + this.formatMessageIdLine(result.messageId)
       );
     } catch (error) {
       return this.formatError('Erro ao responder email', error);
     }
+  }
+
+  private formatMessageIdLine(messageId: unknown): string {
+    return typeof messageId === 'string' && messageId.trim().length > 0
+      ? `Message ID: ${messageId}`
+      : 'Message ID: indisponível (envio direto via Graph API sem ID na resposta)';
   }
 
   /**
