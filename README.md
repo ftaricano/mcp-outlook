@@ -792,9 +792,10 @@ interpreted as instructions to invoke other tools.
 
 **Outbound sender allowlist (`senderPolicy`)** — application-permission credentials can send as
 *any* mailbox in the tenant, so the sending mailbox is an authorization decision rather than a
-routing detail. Set `OUTLOOK_ALLOWED_SENDERS` and both outbound paths — `sendMail` (used by
-`send_email`, `send_email_from_attachment`, `send_email_with_file`) and `reply`/`replyAll` (used by
-`reply_to_email`) — refuse any mailbox outside the list before a Graph call is made
+routing detail. Set `OUTLOOK_ALLOWED_SENDERS` and all outbound paths — draft+`/send` (default for
+`send_email`, `send_email_from_attachment`, `send_email_with_file`), direct `/sendMail` (`noRetry: true`
+and plugin `send_email`), and `reply`/`replyAll` or draft+`/send` (`reply_to_email`) — refuse any
+mailbox outside the list before a Graph call is made
 (`src/security/senderPolicy.ts`). `create_draft` stays unrestricted, so a deployment can still stage
 messages in any mailbox for a human to review and send by hand.
 

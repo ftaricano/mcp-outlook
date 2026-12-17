@@ -113,7 +113,7 @@ describe('plugin send gate configuration', () => {
 
 describe('MultiMailboxService.sendMessage', () => {
   function makeService(overrides: Record<string, unknown>) {
-    const sent: Array<{ address: string; to: string[] }> = [];
+    const sent: Array<{ address: string; to: string[]; transportOptions?: unknown }> = [];
     const config = {
       mailboxes: [
         { alias: 'finance', address: 'finance@example.com' },
@@ -129,8 +129,17 @@ describe('MultiMailboxService.sendMessage', () => {
 
     const service = new MultiMailboxService(config as never, (address) => {
       return {
-        sendEmail: async (to: string[]) => {
-          sent.push({ address, to });
+        sendEmail: async (
+          to: string[],
+          _subject: string,
+          _body: string,
+          _cc?: string[],
+          _bcc?: string[],
+          _attachments?: unknown,
+          _enhanced?: unknown,
+          transportOptions?: unknown
+        ) => {
+          sent.push({ address, to, transportOptions });
           return { success: true };
         },
       } as never;
@@ -153,12 +162,18 @@ describe('MultiMailboxService.sendMessage', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('always sends from the pinned mailbox, which no caller can name', async () => {
+  it('always sends from the pinned mailbox with directSend: true (Mail.Send-only), which no caller can name', async () => {
     const { service, sent } = makeService({ allowSend: true, sendFromAlias: 'robot' });
 
     await service.sendMessage(message);
 
-    expect(sent).toEqual([{ address: 'robot@example.com', to: ['someone@example.com'] }]);
+    expect(sent).toEqual([
+      {
+        address: 'robot@example.com',
+        to: ['someone@example.com'],
+        transportOptions: { directSend: true },
+      },
+    ]);
   });
 
   it('counts every recipient class in the receipt', async () => {

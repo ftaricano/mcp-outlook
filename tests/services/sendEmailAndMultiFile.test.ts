@@ -12,9 +12,10 @@ import { PathGuard } from '../../src/security/pathGuard.js';
 import { SenderPolicy } from '../../src/security/senderPolicy.js';
 
 interface RecordedCall {
-  method: 'post' | 'delete';
+  method: 'post' | 'get' | 'delete';
   path: string;
   headers: Record<string, string>;
+  middlewareOptions?: unknown[];
   payload?: any;
 }
 
@@ -23,6 +24,7 @@ function makeMockService(options: {
   draftResponse?: unknown;
   failAttachmentIndex?: number;
   sendError?: unknown;
+  isDraftReadBack?: { isDraft?: boolean } | 'throw';
   uploadSessionUrl?: string;
 }) {
   const calls: RecordedCall[] = [];
@@ -31,13 +33,31 @@ function makeMockService(options: {
   const client = {
     api: (apiPath: string) => {
       const headers: Record<string, string> = {};
+      let middlewareOptions: unknown[] | undefined;
       const req = {
         header(key: string, value: string) {
           headers[key] = value;
           return req;
         },
+        middlewareOptions(opts: unknown[]) {
+          middlewareOptions = opts;
+          return req;
+        },
+        get: async () => {
+          calls.push({ method: 'get', path: apiPath, headers: { ...headers } });
+          if (options.isDraftReadBack === 'throw') {
+            throw new Error('GET failed');
+          }
+          return options.isDraftReadBack ?? { isDraft: true };
+        },
         post: async (payload: unknown) => {
-          calls.push({ method: 'post', path: apiPath, headers: { ...headers }, payload });
+          calls.push({
+            method: 'post',
+            path: apiPath,
+            headers: { ...headers },
+            middlewareOptions,
+            payload,
+          });
           if (apiPath.endsWith('/messages')) {
             return options.draftResponse !== undefined
               ? options.draftResponse
@@ -122,9 +142,13 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
     expect(calls[0].headers.Prefer).toBe('IdType="ImmutableId"');
   });
 
-  it('sendEmail deletes orphan draft on definite 403 rejection on /send and never retries', async () => {
+  it('sendEmail disables retry on /send and deletes orphan draft on 403 only after confirming isDraft=true', async () => {
     const err = Object.assign(new Error('ErrorAccessDenied'), { statusCode: 403 });
-    const { service, calls } = makeMockService({ uploadDir, sendError: err });
+    const { service, calls } = makeMockService({
+      uploadDir,
+      sendError: err,
+      isDraftReadBack: { isDraft: true },
+    });
 
     await expect(service.sendEmail(['dest@example.test'], 'Assunto', 'Body')).rejects.toThrow(
       'ErrorAccessDenied'
@@ -132,8 +156,29 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
     expect(calls.map((c) => [c.method, c.path])).toEqual([
       ['post', '/users/sender@example.test/messages'],
       ['post', '/users/sender@example.test/messages/AAMkImmutableDraft1/send'],
+      ['get', '/users/sender@example.test/messages/AAMkImmutableDraft1?$select=isDraft'],
       ['delete', '/users/sender@example.test/messages/AAMkImmutableDraft1'],
     ]);
+    expect(calls[1].middlewareOptions).toHaveLength(2);
+  });
+
+  it('sendEmail never deletes message on 400 /send if isDraft is false or read-back fails', async () => {
+    for (const readBack of [{ isDraft: false }, 'throw'] as const) {
+      const err = Object.assign(new Error('CannotSendNonDraft'), { statusCode: 400 });
+      const { service, calls } = makeMockService({
+        uploadDir,
+        sendError: err,
+        isDraftReadBack: readBack,
+      });
+
+      await expect(service.sendEmail(['dest@example.test'], 'Assunto', 'Body')).rejects.toThrow(
+        'CannotSendNonDraft'
+      );
+      expect(calls.some((c) => c.method === 'get' && c.path.includes('$select=isDraft'))).toBe(
+        true
+      );
+      expect(calls.some((c) => c.method === 'delete')).toBe(false);
+    }
   });
 
   it('sendEmail keeps draft untouched on ambiguous 503 /send error to avoid deleting sent item', async () => {
@@ -203,16 +248,19 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
     expect(handled.content[0].text).not.toContain('undefined');
   });
 
-  it('rejects fail-closed before calling Graph if 2nd file violates pathGuard, is symlink, missing, or duplicate', async () => {
+  it('rejects fail-closed before calling Graph if 2nd file violates pathGuard, is symlink, missing, hardlink, or duplicate', async () => {
     const valid = path.join(uploadDir, 'ok.pdf');
     const outside = path.join(outsideDir, 'secret.txt');
     const symlink = path.join(uploadDir, 'link.pdf');
+    const hardlink = path.join(uploadDir, 'hardlink.pdf');
     const secretName = path.join(uploadDir, '.env');
     fs.writeFileSync(valid, 'OK');
     fs.writeFileSync(outside, 'OUTSIDE');
     fs.writeFileSync(secretName, 'KEY=1');
     fs.symlinkSync(outside, symlink);
+    fs.linkSync(valid, hardlink);
 
+    const openSpy = vi.spyOn(fs, 'openSync');
     const { service, calls } = makeMockService({ uploadDir });
     const badSecondFiles = [
       outside,
@@ -220,6 +268,7 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
       secretName,
       path.join(uploadDir, 'missing.pdf'),
       path.join(uploadDir, '.', 'ok.pdf'),
+      hardlink,
     ];
 
     for (const bad of badSecondFiles) {
@@ -232,6 +281,14 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
       expect(res.success).toBe(false);
     }
     expect(calls).toHaveLength(0);
+    if (process.platform !== 'win32') {
+      const flagsUsed = openSpy.mock.calls.map((c) => Number(c[1]));
+      expect(flagsUsed.length).toBeGreaterThan(0);
+      for (const flags of flagsUsed) {
+        expect((flags & fs.constants.O_NONBLOCK) !== 0).toBe(true);
+        expect((flags & fs.constants.O_NOFOLLOW) !== 0).toBe(true);
+      }
+    }
   });
 
   it('enforces aggregate size limit before touching Graph', async () => {
@@ -277,14 +334,21 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
     expect(calls.some((c) => c.path.endsWith('/send'))).toBe(false);
   });
 
-  it('uses createUploadSession for files >3MB and rejects untrusted uploadUrl fail-closed', async () => {
-    const bigFile = path.join(uploadDir, 'large.pdf');
-    const size = MAX_INLINE_ATTACHMENT_BYTES + 64;
-    fs.writeFileSync(bigFile, Buffer.alloc(size, 0x41));
+  it('uses createUploadSession above 3MB decimal (including 3MiB boundary) with timeout/body cleanup and rejects unsafe uploadUrls', async () => {
+    expect(MAX_INLINE_ATTACHMENT_BYTES).toBe(3_000_000);
+    const bigFile = path.join(uploadDir, 'large-3mib.pdf');
+    // Exactly 3 MiB (3,145,728 B) encodes to 4 MiB in Base64 and must use upload session.
+    fs.writeFileSync(bigFile, Buffer.alloc(3 * 1024 * 1024, 0x41));
 
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(null, { status: 201 }));
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          status: 201,
+          body: { cancel },
+        }) as unknown as Response
+    );
     const { service, calls } = makeMockService({ uploadDir });
     const ok = await service.sendEmailWithFileAttachment(
       bigFile,
@@ -294,23 +358,33 @@ describe('EmailService send_email messageId and send_email_with_file multi-file'
     );
     expect(ok.success).toBe(true);
     expect(calls.some((c) => c.path.endsWith('/attachments/createUploadSession'))).toBe(true);
+    expect(calls.some((c) => c.path.endsWith('/attachments'))).toBe(false);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[0][1]?.redirect).toBe('error');
+    expect(fetchSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(cancel).toHaveBeenCalledTimes(2);
     expect(calls.at(-1)?.path).toBe('/users/sender@example.test/messages/AAMkImmutableDraft1/send');
 
-    fetchSpy.mockClear();
-    const untrusted = makeMockService({
-      uploadDir,
-      uploadSessionUrl: 'https://evil.example/upload',
-    });
-    const blocked = await untrusted.service.sendEmailWithFileAttachment(
-      bigFile,
-      ['dest@example.test'],
-      'Large',
-      'Body'
-    );
-    expect(blocked.success).toBe(false);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(untrusted.calls.some((c) => c.method === 'delete')).toBe(true);
-    expect(untrusted.calls.some((c) => c.path.endsWith('/send'))).toBe(false);
+    const unsafeUrls = [
+      'https://evil.example/upload',
+      'https://attacker.blob.core.windows.net/upload',
+      'https://outlook.office.com:8443/upload',
+      'https://.office.com/upload',
+      'https://a..office.com/upload',
+    ];
+    for (const badUrl of unsafeUrls) {
+      fetchSpy.mockClear();
+      const untrusted = makeMockService({ uploadDir, uploadSessionUrl: badUrl });
+      const blocked = await untrusted.service.sendEmailWithFileAttachment(
+        bigFile,
+        ['dest@example.test'],
+        'Large',
+        'Body'
+      );
+      expect(blocked.success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(untrusted.calls.some((c) => c.method === 'delete')).toBe(true);
+      expect(untrusted.calls.some((c) => c.path.endsWith('/send'))).toBe(false);
+    }
   });
 });

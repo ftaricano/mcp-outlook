@@ -124,17 +124,18 @@ interface PreparedDraftAttachment {
   base64?: string;
 }
 
-export const MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3MB Graph inline attachment limit
+// 3 MB decimal keeps Base64 (4,000,000 B) + JSON envelope below Graph's 4 MiB request cap.
+export const MAX_INLINE_ATTACHMENT_BYTES = 3_000_000;
 export const MAX_SEND_FILE_ATTACHMENTS = 10;
 export const MAX_TOTAL_FILE_ATTACHMENTS_BYTES = 25 * 1024 * 1024; // 25MB aggregate limit
 // Graph upload sessions require chunk sizes to be a multiple of 320 KiB and <= 4 MiB.
 const UPLOAD_SESSION_CHUNK_BYTES = 9 * 320 * 1024;
+const UPLOAD_SESSION_CHUNK_TIMEOUT_MS = 60_000;
 const ALLOWED_UPLOAD_HOST_SUFFIXES = [
   '.office.com',
   '.office365.com',
   '.microsoft.com',
   '.microsoftonline.com',
-  '.windows.net',
 ];
 
 function validateUploadSessionUrl(raw: unknown): string {
@@ -148,8 +149,19 @@ function validateUploadSessionUrl(raw: unknown): string {
     throw new Error('uploadUrl de anexo inválida');
   }
   const host = parsed.hostname.toLowerCase();
-  const allowedHost = ALLOWED_UPLOAD_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !allowedHost) {
+  const hasEmptyLabel = host.startsWith('.') || host.endsWith('.') || host.includes('..');
+  const allowedHost =
+    !hasEmptyLabel &&
+    ALLOWED_UPLOAD_HOST_SUFFIXES.some(
+      (suffix) => host.length > suffix.length && host.endsWith(suffix)
+    );
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.port !== '' ||
+    parsed.username ||
+    parsed.password ||
+    !allowedHost
+  ) {
     throw new Error('uploadUrl de anexo fora dos domínios Microsoft permitidos');
   }
   return parsed.toString();
@@ -497,9 +509,30 @@ export class EmailService {
     }
   }
 
+  private async deleteDraftIfStillDraft(draftPath: string, label: string): Promise<void> {
+    try {
+      const state = await this.client.api(`${draftPath}?$select=isDraft`).get();
+      if (state?.isDraft !== true) {
+        return;
+      }
+    } catch {
+      // Fail-closed: if we cannot prove the item is still a draft, never delete it
+      // because under ImmutableId it may already have moved to Sent Items.
+      return;
+    }
+    await this.deleteDraftBestEffort(draftPath, label);
+  }
+
   /** Only call after senderPolicy has authorized mailbox and recipients. */
-  private async dispatchDraftSend(draftPath: string): Promise<void> {
-    await this.client.api(`${draftPath}/send`).post({});
+  private async dispatchDraftSend(draftPath: string, noRetry = false): Promise<void> {
+    const request = this.client.api(`${draftPath}/send`);
+    if (noRetry && typeof request.middlewareOptions === 'function') {
+      request.middlewareOptions([
+        new RetryHandlerOptions(undefined, 0),
+        new RedirectHandlerOptions(0),
+      ]);
+    }
+    await request.post({});
   }
 
   private async attachPreparedToDraft(
@@ -538,9 +571,14 @@ export class EmailService {
         },
         body: new Uint8Array(chunk),
         redirect: 'error',
+        signal: AbortSignal.timeout(UPLOAD_SESSION_CHUNK_TIMEOUT_MS),
       });
-      if (!res.ok) {
-        throw new Error(`Upload session falhou no bloco ${start}-${end} (HTTP ${res.status})`);
+      try {
+        if (!res.ok) {
+          throw new Error(`Upload session falhou no bloco ${start}-${end} (HTTP ${res.status})`);
+        }
+      } finally {
+        await res.body?.cancel().catch(() => undefined);
       }
     }
   }
@@ -620,13 +658,14 @@ export class EmailService {
     }
 
     try {
-      await this.dispatchDraftSend(draftPath);
+      await this.dispatchDraftSend(draftPath, true);
       return draftId;
     } catch (error) {
-      // Only delete on definite 4xx pre-send rejection; ambiguous network/5xx
-      // errors could otherwise delete an already-sent item under ImmutableId.
+      // Only delete on definite 4xx pre-send rejection AND after confirming via
+      // Graph that isDraft is still true (under ImmutableId, an already-sent
+      // item in Sent Items shares the same id with isDraft === false).
       if (isDefinitePreSendRejection(error)) {
-        await this.deleteDraftBestEffort(draftPath, 'rascunho rejeitado no envio');
+        await this.deleteDraftIfStillDraft(draftPath, 'rascunho rejeitado no envio');
       }
       throw error;
     }
@@ -2027,17 +2066,18 @@ export class EmailService {
         throw new Error('customFilename não pode ser usado com múltiplos arquivos');
       }
 
-      // 1. Preflight ALL files via pathGuard + O_NOFOLLOW + limits BEFORE touching Graph.
-      const seenCanonical = new Set<string>();
+      // 1. Preflight ALL files via pathGuard + O_NOFOLLOW + O_NONBLOCK + limits BEFORE touching Graph.
+      const seenFiles = new Set<string>();
       const prepared: Array<PreparedDraftAttachment & { filePath: string; size: number }> = [];
       let totalBytes = 0;
 
       for (const requestedPath of requestedPaths) {
-        const file = this.fileManager.readFileForAttachment(requestedPath);
-        if (seenCanonical.has(file.safePath)) {
+        const remainingBudget = MAX_TOTAL_FILE_ATTACHMENTS_BYTES - totalBytes;
+        const file = this.fileManager.readFileForAttachment(requestedPath, remainingBudget);
+        if (seenFiles.has(file.fileIdentity)) {
           throw new Error(`Arquivo duplicado na lista de anexos: ${file.name}`);
         }
-        seenCanonical.add(file.safePath);
+        seenFiles.add(file.fileIdentity);
         totalBytes += file.size;
         if (totalBytes > MAX_TOTAL_FILE_ATTACHMENTS_BYTES) {
           throw new Error(
