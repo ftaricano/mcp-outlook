@@ -1722,7 +1722,10 @@ export class MultiMailboxService {
         message.subject,
         message.body,
         message.cc ? [...message.cc] : undefined,
-        message.bcc ? [...message.bcc] : undefined
+        message.bcc ? [...message.bcc] : undefined,
+        undefined,
+        undefined,
+        { directSend: true }
       );
       return {
         mailbox: mailbox.alias,

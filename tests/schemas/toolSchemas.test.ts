@@ -476,3 +476,45 @@ describe('validateToolInput - get_email_text', () => {
     expect(validateToolInput('get_email_text', input).ok).toBe(false);
   });
 });
+
+describe('validateToolInput - send_email_with_file multi-file contract', () => {
+  const base = { to: ['a@example.test'], subject: 'Docs', body: 'Attached' };
+
+  it('accepts filePath (back-compat) and filePaths (1 or more distinct files)', () => {
+    expect(validateToolInput('send_email_with_file', { ...base, filePath: '/tmp/a.pdf' }).ok).toBe(
+      true
+    );
+    expect(
+      validateToolInput('send_email_with_file', {
+        ...base,
+        filePaths: ['/tmp/a.pdf', '/tmp/b.pdf'],
+      }).ok
+    ).toBe(true);
+    expect(
+      validateToolInput('send_email_with_file', {
+        ...base,
+        filePaths: ['/tmp/a.pdf'],
+        customFilename: 'custom.pdf',
+      }).ok
+    ).toBe(true);
+  });
+
+  it.each([
+    ['neither filePath nor filePaths', {}],
+    ['both filePath and filePaths', { filePath: '/tmp/a.pdf', filePaths: ['/tmp/b.pdf'] }],
+    ['empty filePaths array', { filePaths: [] }],
+    ['blank filePath', { filePath: '   ' }],
+    ['blank item in filePaths', { filePaths: ['/tmp/a.pdf', '  '] }],
+    ['duplicate items in filePaths', { filePaths: ['/tmp/a.pdf', '/tmp/a.pdf'] }],
+    [
+      'too many filePaths (>10)',
+      { filePaths: Array.from({ length: 11 }, (_, i) => `/tmp/f${i}.pdf`) },
+    ],
+    [
+      'customFilename with multiple filePaths',
+      { filePaths: ['/tmp/a.pdf', '/tmp/b.pdf'], customFilename: 'one.pdf' },
+    ],
+  ])('rejects %s', (_label, extra) => {
+    expect(validateToolInput('send_email_with_file', { ...base, ...extra }).ok).toBe(false);
+  });
+});

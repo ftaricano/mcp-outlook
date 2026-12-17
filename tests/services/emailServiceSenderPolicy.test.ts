@@ -42,10 +42,13 @@ describe('EmailService outbound sender gate', () => {
     const policy = new SenderPolicy({ allowedSenders: ALLOWED }, {});
     const { service, posts } = makeService(ALLOWED, policy);
 
-    await service.sendEmail(['someone@example.com'], 'Report', 'Body');
+    const result = await service.sendEmail(['someone@example.com'], 'Report', 'Body');
 
-    expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(`/users/${ALLOWED}/sendMail`);
+    expect(result.messageId).toBe('sent-id');
+    expect(posts.map((p) => p.path)).toEqual([
+      `/users/${ALLOWED}/messages`,
+      `/users/${ALLOWED}/messages/sent-id/send`,
+    ]);
   });
 
   it('redirects the outbound mailbox when send-from is pinned', async () => {
@@ -54,7 +57,10 @@ describe('EmailService outbound sender gate', () => {
 
     await service.sendEmail(['someone@example.com'], 'Report', 'Body');
 
-    expect(posts[0].path).toBe(`/users/${ALLOWED}/sendMail`);
+    expect(posts.map((p) => p.path)).toEqual([
+      `/users/${ALLOWED}/messages`,
+      `/users/${ALLOWED}/messages/sent-id/send`,
+    ]);
   });
 
   it('refuses to send from a mailbox outside the allowlist, without calling Graph', async () => {
@@ -135,7 +141,10 @@ describe('EmailService outbound sender gate', () => {
 
     await service.sendEmail(['someone@example.com'], 'Report', 'Body');
 
-    expect(posts[0].path).toBe('/users/owner@example.com/sendMail');
+    expect(posts.map((p) => p.path)).toEqual([
+      '/users/owner@example.com/messages',
+      '/users/owner@example.com/messages/sent-id/send',
+    ]);
   });
 });
 
@@ -147,7 +156,10 @@ describe('EmailService recipient gate', () => {
 
     await service.sendEmail(['ok@example.com'], 'S', 'B', ['cc@example.com']);
 
-    expect(posts).toHaveLength(1);
+    expect(posts.map((p) => p.path)).toEqual([
+      `/users/${ALLOWED}/messages`,
+      `/users/${ALLOWED}/messages/sent-id/send`,
+    ]);
   });
 
   it('refuses an outside recipient without calling Graph', async () => {

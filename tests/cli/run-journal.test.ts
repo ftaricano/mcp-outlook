@@ -143,6 +143,9 @@ describe('run journal', () => {
         argumentShape: { emailId: 'string', maxBytes: 'number' },
       })
     );
+    expect(argumentShape({ filePaths: ['/private/a.pdf', '/private/b.pdf'] })).toEqual({
+      filePaths: 'array',
+    });
   });
 
   it('stores only a normalized error class', async () => {

@@ -141,7 +141,11 @@ These are enforced by CI or by design. Don't regress them.
     A reply draft's recipients come from the original message, so they are returned to the caller. Any new outbound call site must pass them —
     `tests/security/outboundCallSites.test.ts` fails if an outbound Graph route appears outside
     `EmailService`, or if their number changes. The plugin's `send_email` reaches the wire through
-    that same `EmailService.sendEmail`, so it inherits this gate rather than bypassing it.
+    that same `EmailService.sendEmail` (using direct `/sendMail` so `Mail.Send`-only deployments do
+    not need `Mail.ReadWrite`), so it inherits this gate rather than bypassing it. Default
+    `send_email` and `send_email_with_file` stage a draft with `Prefer: IdType="ImmutableId"` and
+    dispatch via `POST /messages/{draftId}/send` after `senderPolicy` checks (keeping direct
+    `/sendMail` for `noRetry: true` single-attempt sends).
 15. **Local handoffs are opaque, private, and fail closed.** They use only the fixed
     private root returned by `defaultAttachmentHandoffRoot()`
     (`src/plugin/attachmentHandoffStore.ts`), never a caller-supplied path. A `0700` bundle contains

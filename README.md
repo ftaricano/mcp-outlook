@@ -642,7 +642,7 @@ docker run --rm -i --env-file .env mcp-outlook
 
 ### Hybrid functions
 
-`send_email_from_attachment` and `send_email_with_file` solve a fundamental MCP limitation: large Base64 payloads overflow the protocol's token budget. These tools download/read the file directly on disk, then call the Graph API — no Base64 transfer through MCP at all.
+`send_email_from_attachment` and `send_email_with_file` solve a fundamental MCP limitation: large Base64 payloads overflow the protocol's token budget. These tools download/read the file directly on disk, then call the Graph API — no Base64 transfer through MCP at all. `send_email_with_file` accepts either a single `filePath` or a `filePaths` array (up to 10 distinct files, 15 MB per file, 25 MB total); every file passes `pathGuard` before any Graph request, files >3 MB use Graph upload sessions, and any attachment failure deletes the staged draft without sending.
 
 ### create_draft vs send_email
 

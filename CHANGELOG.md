@@ -17,6 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `send_email` now creates a draft with `Prefer: IdType="ImmutableId"` and dispatches it via
+  `POST /messages/{id}/send` (preserving direct `/sendMail` for single-attempt `noRetry: true`
+  and plugin `Mail.Send`-only sends) so it returns a real Graph `messageId` instead of printing
+  `Message ID: undefined`. When a direct Graph send returns no ID, handlers explicitly report it
+  as unavailable without printing `undefined`.
+- `send_email_with_file` now accepts `filePaths` (up to 10 distinct local files, 15 MB per file,
+  25 MB aggregate) alongside backwards-compatible `filePath`. Every path is validated fail-closed
+  through `pathGuard` and `O_NOFOLLOW` before calling Graph, attachments >3 MB use Microsoft Graph
+  upload sessions with HTTPS Microsoft-host validation, and any attachment upload failure deletes
+  the staged draft without sending a partial email.
+
 - Plugin tools now return their data in `content` as a final JSON text block, identical to
   `structuredContent`, so MCP clients that only read `content` receive message ids, folders,
   attachments and receipts instead of just the summary. `get_message` leaves the body out of

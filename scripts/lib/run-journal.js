@@ -72,6 +72,7 @@ const SAFE_ARGUMENT_NAMES = new Set([
   'emailTitle',
   'excludeFolders',
   'filePath',
+  'filePaths',
   'fileTypes',
   'folder',
   'folderId',
