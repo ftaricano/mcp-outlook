@@ -10,6 +10,11 @@
 
 export const PLAIN_TEXT_DEFAULT_MAX_BYTES = 12 * 1024;
 export const PLAIN_TEXT_HARD_MAX_BYTES = 16 * 1024;
+export const AUTH_RESULTS_MAX_HEADERS = 5;
+export const AUTH_RESULTS_MAX_BYTES = 1024;
+export const AUTH_RESULTS_MAX_TOTAL_BYTES = 2048;
+
+const AUTH_RESULTS_HEADER_NAME = 'authentication-results';
 
 // An unclosed block, or an opening tag without ">", is dropped through the end
 // of the input: the alternative would leave script/style source in the output
@@ -162,4 +167,55 @@ export function sanitizeInlineText(value: unknown, maxBytes: number): string | n
     .replace(/\s+/g, ' ')
     .trim();
   return truncateUtf8(flat, maxBytes).text;
+}
+
+/**
+ * Extract only `Authentication-Results` headers from Graph's
+ * `internetMessageHeaders`, sanitizing each value in linear time and enforcing
+ * strict entry count, per-entry UTF-8 byte, and aggregate UTF-8 byte ceilings.
+ * Every other header (Received, X-*, DKIM-Signature, Return-Path, ARC-*, etc.)
+ * is discarded.
+ */
+export function extractAuthenticationResults(headers: unknown): string[] {
+  if (!Array.isArray(headers)) return [];
+
+  const results: string[] = [];
+  let remainingTotalBytes = AUTH_RESULTS_MAX_TOTAL_BYTES;
+
+  for (const entry of headers) {
+    if (results.length >= AUTH_RESULTS_MAX_HEADERS || remainingTotalBytes <= 0) {
+      break;
+    }
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+
+    const { name, value } = entry as { name?: unknown; value?: unknown };
+    if (typeof name !== 'string' || name.toLowerCase() !== AUTH_RESULTS_HEADER_NAME) {
+      continue;
+    }
+    if (typeof value !== 'string') {
+      continue;
+    }
+
+    const flat = removeInvisible(normalizeNewlines(value)).replace(/\s+/g, ' ').trim();
+    if (flat.length === 0) {
+      continue;
+    }
+
+    const entryBudget = Math.min(AUTH_RESULTS_MAX_BYTES, remainingTotalBytes);
+    const bounded = truncateUtf8(flat, entryBudget);
+    if (bounded.returnedBytes === 0) {
+      break;
+    }
+
+    const hitTotalBudget = bounded.truncated && remainingTotalBytes <= AUTH_RESULTS_MAX_BYTES;
+    results.push(bounded.text);
+    remainingTotalBytes -= bounded.returnedBytes;
+    if (hitTotalBudget) {
+      break;
+    }
+  }
+
+  return results;
 }

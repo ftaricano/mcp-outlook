@@ -124,7 +124,9 @@ describe('HandlerRegistry.handleTool - get_email_text', () => {
 
     const result = await registry.handleTool('get_email_text', { emailId: 'msg-1', maxBytes: 64 });
     expect(result.isError).toBeFalsy();
-    expect(mocks.emailService.getEmailById).toHaveBeenCalledWith('msg-1');
+    expect(mocks.emailService.getEmailById).toHaveBeenCalledWith('msg-1', {
+      includeInternetMessageHeaders: true,
+    });
     expect(JSON.parse(result.content[0].text).text).toBe('Body');
   });
 

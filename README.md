@@ -661,13 +661,19 @@ is created but the text cannot be added, the error names the leftover draft id.
 ### get_email_text
 
 `get_email_text` takes `emailId` and an optional `maxBytes` (integer, default `12288`, hard
-maximum `16384`); any other key is refused. It reads one message and returns its body as plain
-text: `<script>`/`<style>` blocks and comments are dropped, structural tags become line breaks,
-other tags are removed, basic and numeric entities are decoded once, and bidi controls,
-zero-width characters, BOM and control characters (except newline and tab) are removed. The text
-is then cut to at most `maxBytes` UTF-8 bytes without splitting a character. The result carries
-`id`, `subject`, `from`, `date`, `truncated`, `returnedBytes`, `totalBytes` and `text`; it never
-includes raw HTML or attachment content, and errors after the message is fetched carry no detail.
+maximum `16384`); any other key is refused. It reads one message (using only `Mail.Read`) and
+returns its body as plain text: `<script>`/`<style>` blocks and comments are dropped, structural
+tags become line breaks, other tags are removed, basic and numeric entities are decoded once, and
+bidi controls, zero-width characters, BOM and control characters (except newline and tab) are
+removed. The text is then cut to at most `maxBytes` UTF-8 bytes without splitting a character. The
+result carries `id`, `subject`, `from`, `date`, `authenticationResults`, `truncated`,
+`returnedBytes`, `totalBytes` and `text`. `authenticationResults` is a string array containing only
+`Authentication-Results` headers (`[]` when absent), each sanitized to a single line (invisible,
+bidi, control characters and lone surrogates removed; line breaks and whitespace collapsed) and
+bounded to at most 5 entries, 1024 UTF-8 bytes per entry, and 2048 UTF-8 bytes total without
+splitting a character; every other message header (`Received`, `X-*`, `DKIM-Signature`,
+`Return-Path`, `ARC-*`, etc.), raw HTML and attachment content are never returned, and errors after
+the message is fetched carry no detail.
 
 ### Reliable search contract
 

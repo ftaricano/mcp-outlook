@@ -1,6 +1,7 @@
 import { BaseHandler, HandlerResult } from './BaseHandler.js';
 import { AttachmentValidator } from '../utils/attachmentValidator.js';
 import {
+  extractAuthenticationResults,
   PLAIN_TEXT_DEFAULT_MAX_BYTES,
   sanitizeInlineText,
   sanitizeToPlainText,
@@ -377,7 +378,9 @@ export class EmailHandler extends BaseHandler {
   async handleGetEmailText(args: any): Promise<HandlerResult> {
     let email;
     try {
-      email = await this.emailService.getEmailById(args.emailId);
+      email = await this.emailService.getEmailById(args.emailId, {
+        includeInternetMessageHeaders: true,
+      });
     } catch (error) {
       return this.formatError('Erro ao obter email', error);
     }
@@ -386,19 +389,21 @@ export class EmailHandler extends BaseHandler {
     }
 
     // Once the body is in hand, no error detail crosses the boundary or reaches
-    // a log: any message could quote message content.
+    // a log: any message could quote message content or headers.
     try {
       const body = email.body;
       const content = typeof body?.content === 'string' ? body.content : '';
       const isHtml = String(body?.contentType ?? '').toLowerCase() !== 'text';
       const plain = sanitizeToPlainText(content, { isHtml });
       const bounded = truncateUtf8(plain, args.maxBytes ?? PLAIN_TEXT_DEFAULT_MAX_BYTES);
+      const authenticationResults = extractAuthenticationResults(email.internetMessageHeaders);
 
       const payload = {
         id: sanitizeInlineText(email.id ?? args.emailId, METADATA_MAX_BYTES),
         subject: sanitizeInlineText(email.subject, METADATA_MAX_BYTES),
         from: sanitizeInlineText(email.from?.emailAddress?.address, METADATA_MAX_BYTES),
         date: sanitizeInlineText(email.receivedDateTime, METADATA_MAX_BYTES),
+        authenticationResults,
         truncated: bounded.truncated,
         returnedBytes: bounded.returnedBytes,
         totalBytes: bounded.totalBytes,

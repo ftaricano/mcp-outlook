@@ -7,10 +7,13 @@ import { EmailService } from '../../src/services/emailService.js';
 function makeService(
   targetUserEmail: string,
   calls: string[],
-  options: { downloadRoot?: string; ensureDownloadDirectory?: boolean } = {}
+  options: { downloadRoot?: string; ensureDownloadDirectory?: boolean; selects?: string[] } = {}
 ) {
   const chain: any = {
-    select: () => chain,
+    select: (fields: string) => {
+      options.selects?.push(fields);
+      return chain;
+    },
     get: async () => ({ id: 'message' }),
   };
   const authProvider = {
@@ -82,5 +85,21 @@ describe('EmailService mailbox isolation', () => {
     });
 
     expect(existsSync(downloadRoot)).toBe(false);
+  });
+
+  it('selects internetMessageHeaders in getEmailById only when explicitly requested', async () => {
+    const calls: string[] = [];
+    const selects: string[] = [];
+    const service = makeService('first@example.com', calls, { selects });
+
+    await service.getEmailById('message-default');
+    await service.getEmailById('message-false', { includeInternetMessageHeaders: false });
+    await service.getEmailById('message-true', { includeInternetMessageHeaders: true });
+
+    expect(selects).toEqual([
+      'id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments',
+      'id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments',
+      'id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments,internetMessageHeaders',
+    ]);
   });
 });
