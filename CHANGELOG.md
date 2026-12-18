@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_email_text` now also returns `authenticationResults: string[]` (`[]` when absent), selecting
+  only `Authentication-Results` headers from Graph's `internetMessageHeaders` (same `Mail.Read`
+  scope; all other headers are discarded), sanitized in linear time and bounded to at most 5
+  entries, 1024 UTF-8 bytes per entry, and 2048 UTF-8 bytes total on UTF-8 character boundaries.
 - `get_email_text` (original server, now 42 tools): read-only tool that returns one message body
   as sanitized plain text, cut to `maxBytes` UTF-8 bytes (default 12288, hard maximum 16384)
   without splitting a character, with `id`, `subject`, `from`, `date`, `truncated`,

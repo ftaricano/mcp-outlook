@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
+  AUTH_RESULTS_MAX_BYTES,
+  AUTH_RESULTS_MAX_HEADERS,
+  AUTH_RESULTS_MAX_TOTAL_BYTES,
+  extractAuthenticationResults,
   PLAIN_TEXT_DEFAULT_MAX_BYTES,
   PLAIN_TEXT_HARD_MAX_BYTES,
   sanitizeInlineText,
@@ -267,6 +271,163 @@ describe('sanitizeToPlainText — linear time on adversarial input', () => {
     expect(sanitizeToPlainText(' \t a \t\n\tb\t \n  c', { isHtml: false })).toBe('a\nb\nc');
     const inner = 'a' + '\t'.repeat(50) + 'b';
     expect(sanitizeToPlainText(inner, { isHtml: false })).toBe(inner);
+  });
+});
+
+describe('extractAuthenticationResults', () => {
+  it('enforces the documented ceiling constants', () => {
+    expect(AUTH_RESULTS_MAX_HEADERS).toBe(5);
+    expect(AUTH_RESULTS_MAX_BYTES).toBe(1024);
+    expect(AUTH_RESULTS_MAX_TOTAL_BYTES).toBe(2048);
+  });
+
+  it('returns an empty array when headers are missing, empty, or non-array', () => {
+    expect(extractAuthenticationResults(undefined)).toEqual([]);
+    expect(extractAuthenticationResults(null)).toEqual([]);
+    expect(extractAuthenticationResults([])).toEqual([]);
+    expect(extractAuthenticationResults('Authentication-Results: spf=pass')).toEqual([]);
+    expect(
+      extractAuthenticationResults({ name: 'Authentication-Results', value: 'spf=pass' })
+    ).toEqual([]);
+  });
+
+  it('extracts single and multiple Authentication-Results headers across casings', () => {
+    const single = extractAuthenticationResults([
+      {
+        name: 'Authentication-Results',
+        value: 'mx.example.org; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com',
+      },
+    ]);
+    expect(single).toEqual([
+      'mx.example.org; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com',
+    ]);
+
+    const multiple = extractAuthenticationResults([
+      { name: 'authentication-results', value: 'mx1.example.org; spf=pass' },
+      { name: 'AUTHENTICATION-RESULTS', value: 'mx2.example.org; dkim=pass' },
+      { name: 'AuThEnTiCaTiOn-ReSuLtS', value: 'mx3.example.org; dmarc=pass' },
+    ]);
+    expect(multiple).toEqual([
+      'mx1.example.org; spf=pass',
+      'mx2.example.org; dkim=pass',
+      'mx3.example.org; dmarc=pass',
+    ]);
+  });
+
+  it('strictly discards all other headers and malformed entries', () => {
+    const out = extractAuthenticationResults([
+      null,
+      undefined,
+      'raw-string',
+      { name: 123, value: 'bad-name' },
+      { name: 'Authentication-Results', value: 456 },
+      { name: 'Authentication-Results', value: null },
+      { name: 'Authentication-Results', value: '  \r\n\t ' + ch(0x200b) },
+      { name: 'Received', value: 'from mail.example.net by mx.example.org' },
+      { name: 'X-Custom-Header', value: 'secret-token' },
+      { name: 'DKIM-Signature', value: 'v=1; a=rsa-sha256; d=example.com; b=abc' },
+      { name: 'Return-Path', value: '<bounce@example.com>' },
+      { name: 'ARC-Authentication-Results', value: 'i=1; mx.example.org; spf=pass' },
+      { name: 'ARC-Seal', value: 'i=1; a=rsa-sha256' },
+      { name: 'Authentication-Results-Original', value: 'mx.example.org; spf=pass' },
+      { name: 'X-Authentication-Results', value: 'mx.example.org; spf=pass' },
+      { name: ' Authentication-Results ', value: 'mx.example.org; spf=pass' },
+      { name: 'Authentication-Results', value: 'mx.example.org; spf=pass' },
+    ]);
+
+    expect(out).toEqual(['mx.example.org; spf=pass']);
+  });
+
+  it('sanitizes control chars, bidi controls, zero-width chars, BOM, lone surrogates and folding whitespace', () => {
+    const raw =
+      ' \uFEFFmx.example.org;\r\n\tspf=pa' +
+      ch(0x202e) +
+      'ss' +
+      ch(0x061c) +
+      ';\n  dkim=pa' +
+      ch(0x200b) +
+      ch(0x2060) +
+      'ss\u0000\u0007\u001B\u007F\u009F;\r   dmarc=\uD800pass\uDC00 😀  ';
+    const out = extractAuthenticationResults([{ name: 'Authentication-Results', value: raw }]);
+    expect(out).toEqual(['mx.example.org; spf=pass; dkim=pass; dmarc=pass 😀']);
+    expect(out[0].isWellFormed()).toBe(true);
+  });
+
+  it('enforces the maximum header count', () => {
+    const headers = Array.from({ length: AUTH_RESULTS_MAX_HEADERS + 4 }, (_, i) => ({
+      name: 'Authentication-Results',
+      value: `mx${i}.example.org; spf=pass`,
+    }));
+    const out = extractAuthenticationResults(headers);
+    expect(out).toHaveLength(AUTH_RESULTS_MAX_HEADERS);
+    expect(out.map((v, i) => v === `mx${i}.example.org; spf=pass`).every(Boolean)).toBe(true);
+  });
+
+  it('truncates individual entries on UTF-8 character boundaries at AUTH_RESULTS_MAX_BYTES', () => {
+    // 'a' (1 byte) + 511 * 'é' (1022 bytes) + '😀' (4 bytes) -> 1023 bytes fit (a + 511*'é'), emoji dropped
+    const value = 'a' + 'é'.repeat(511) + '😀' + 'z'.repeat(100);
+    const out = extractAuthenticationResults([{ name: 'Authentication-Results', value }]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toBe('a' + 'é'.repeat(511));
+    expect(Buffer.byteLength(out[0], 'utf8')).toBe(1023);
+    expect(out[0].isWellFormed()).toBe(true);
+  });
+
+  it('enforces AUTH_RESULTS_MAX_TOTAL_BYTES across multiple headers without splitting UTF-8 characters', () => {
+    // 3 entries of 1000 ASCII bytes -> 1000 + 1000 + 48 = 2048 bytes total
+    const out = extractAuthenticationResults([
+      { name: 'Authentication-Results', value: 'a'.repeat(1000) },
+      { name: 'Authentication-Results', value: 'b'.repeat(1000) },
+      { name: 'Authentication-Results', value: 'c'.repeat(47) + 'é' + 'd'.repeat(50) },
+      { name: 'Authentication-Results', value: 'e'.repeat(100) },
+    ]);
+    expect(out).toHaveLength(3);
+    expect(Buffer.byteLength(out[0], 'utf8')).toBe(1000);
+    expect(Buffer.byteLength(out[1], 'utf8')).toBe(1000);
+    // 48 bytes left; 'c'*47 (47B) + 'é' (2B) would be 49B, so 'é' is dropped -> 47B
+    expect(out[2]).toBe('c'.repeat(47));
+    expect(out[2].isWellFormed()).toBe(true);
+    const totalBytes = out.reduce((sum, item) => sum + Buffer.byteLength(item, 'utf8'), 0);
+    expect(totalBytes).toBeLessThanOrEqual(AUTH_RESULTS_MAX_TOTAL_BYTES);
+  });
+
+  it('continues to subsequent entries when an earlier entry hits only the per-entry ceiling', () => {
+    const out = extractAuthenticationResults([
+      { name: 'Authentication-Results', value: 'a'.repeat(3000) },
+      { name: 'Authentication-Results', value: 'mx2.example.org; dkim=pass' },
+    ]);
+    expect(out).toHaveLength(2);
+    expect(Buffer.byteLength(out[0], 'utf8')).toBe(AUTH_RESULTS_MAX_BYTES);
+    expect(out[1]).toBe('mx2.example.org; dkim=pass');
+  });
+
+  it('stops cleanly without emitting an empty entry when remaining budget cannot fit the first multibyte char', () => {
+    // 1024 + 1022 = 2046 bytes used -> 2 bytes left; next starts with 4-byte emoji
+    const out = extractAuthenticationResults([
+      { name: 'Authentication-Results', value: 'a'.repeat(1024) },
+      { name: 'Authentication-Results', value: 'b'.repeat(1022) },
+      { name: 'Authentication-Results', value: '😀spf=pass' },
+    ]);
+    expect(out).toHaveLength(2);
+    expect(out.every((entry) => entry.length > 0)).toBe(true);
+  });
+
+  it('handles adversarial header lists and values in linear time', () => {
+    const LINEAR_TIME_BUDGET_MS = 1000;
+    const filler = Array.from({ length: 50_000 }, (_, i) => ({
+      name: `X-Filler-${i}`,
+      value: 'v'.repeat(32),
+    }));
+    const adversarialValue =
+      ' \t\r\n'.repeat(50_000) + 'mx.example.org; spf=pass' + '\u200B\t '.repeat(50_000);
+    const headers = [...filler, { name: 'Authentication-Results', value: adversarialValue }];
+
+    const started = performance.now();
+    const out = extractAuthenticationResults(headers);
+    const elapsed = performance.now() - started;
+
+    expect(out).toEqual(['mx.example.org; spf=pass']);
+    expect(elapsed).toBeLessThan(LINEAR_TIME_BUDGET_MS);
   });
 });
 

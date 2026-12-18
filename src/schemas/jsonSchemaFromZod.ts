@@ -23,9 +23,10 @@ const toolDescriptions: Record<string, string> = {
   delete_email: 'Deleta um email permanentemente',
   summarize_email: 'Resume um email específico com análise inteligente',
   get_email_text:
-    'Retorna o corpo de um email como texto puro sanitizado (somente leitura): remove scripts, ' +
-    'estilos, HTML e caracteres invisíveis/de controle, e limita a resposta em bytes UTF-8 ' +
-    '(maxBytes, padrão 12288, máximo 16384). Não retorna HTML nem anexos.',
+    'Retorna o corpo de um email como texto puro sanitizado (somente leitura) e os cabeçalhos ' +
+    'Authentication-Results sanitizados e limitados: remove scripts, estilos, HTML e caracteres ' +
+    'invisíveis/de controle, e limita o corpo em bytes UTF-8 (maxBytes, padrão 12288, máximo ' +
+    '16384). Não retorna HTML, outros cabeçalhos nem anexos.',
   summarize_emails_batch: 'Resume múltiplos emails em lote com categorização por prioridade',
   list_users: 'Lista usuários do diretório (requer permissões de administrador)',
 

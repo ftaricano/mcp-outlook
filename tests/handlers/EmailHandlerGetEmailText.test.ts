@@ -4,8 +4,9 @@ import { EmailHandler } from '../../src/handlers/EmailHandler.js';
 const ch = (...codePoints: number[]): string => String.fromCodePoint(...codePoints);
 
 const SECRET_BODY = 'confidential-body-marker-7f3a';
+const SECRET_HEADER = 'confidential-header-marker-9c4e';
 
-function makeHandler(getEmailById: (id: string) => Promise<unknown>) {
+function makeHandler(getEmailById: (id: string, options?: unknown) => Promise<unknown>) {
   const emailService: any = {
     getEmailById: vi.fn(getEmailById),
     downloadAttachment: vi.fn(),
@@ -17,7 +18,10 @@ function makeHandler(getEmailById: (id: string) => Promise<unknown>) {
   return { handler: new EmailHandler(emailService, {} as never), emailService };
 }
 
-function htmlEmail(content: string) {
+function htmlEmail(
+  content: string,
+  internetMessageHeaders?: Array<{ name?: unknown; value?: unknown }>
+) {
   return {
     id: 'msg-1',
     subject: 'Quarterly report',
@@ -26,11 +30,12 @@ function htmlEmail(content: string) {
     hasAttachments: true,
     attachments: [{ id: 'att-1', name: 'secret.pdf', contentBytes: 'QUJD' }],
     body: { contentType: 'html', content },
+    ...(internetMessageHeaders !== undefined ? { internetMessageHeaders } : {}),
   };
 }
 
 describe('EmailHandler.handleGetEmailText', () => {
-  it('returns sanitized plain text plus minimal metadata', async () => {
+  it('returns sanitized plain text plus minimal metadata and empty authenticationResults by default', async () => {
     const { handler, emailService } = makeHandler(async () =>
       htmlEmail('<style>p{}</style><p>Hello&nbsp;<b>world</b></p><script>x()</script>')
     );
@@ -38,13 +43,16 @@ describe('EmailHandler.handleGetEmailText', () => {
     const r = await handler.handleGetEmailText({ emailId: 'msg-1' });
 
     expect(r.isError).toBeFalsy();
-    expect(emailService.getEmailById).toHaveBeenCalledWith('msg-1');
+    expect(emailService.getEmailById).toHaveBeenCalledWith('msg-1', {
+      includeInternetMessageHeaders: true,
+    });
     const payload = JSON.parse(r.content[0].text);
     expect(payload).toEqual({
       id: 'msg-1',
       subject: 'Quarterly report',
       from: 'sender@example.com',
       date: '2026-01-02T03:04:05Z',
+      authenticationResults: [],
       truncated: false,
       returnedBytes: 11,
       totalBytes: 11,
@@ -66,7 +74,17 @@ describe('EmailHandler.handleGetEmailText', () => {
     expect(r.content[0].text).not.toContain('secret.pdf');
     expect(r.content[0].text).not.toContain('QUJD');
     expect(Object.keys(r.structuredContent as object).sort()).toEqual(
-      ['date', 'from', 'id', 'returnedBytes', 'subject', 'text', 'totalBytes', 'truncated'].sort()
+      [
+        'authenticationResults',
+        'date',
+        'from',
+        'id',
+        'returnedBytes',
+        'subject',
+        'text',
+        'totalBytes',
+        'truncated',
+      ].sort()
     );
   });
 
@@ -145,6 +163,68 @@ describe('EmailHandler.handleGetEmailText', () => {
       expect(JSON.stringify(r)).not.toContain(SECRET_BODY);
       for (const spy of [consoleError, consoleWarn, consoleLog]) {
         expect(JSON.stringify(spy.mock.calls)).not.toContain(SECRET_BODY);
+      }
+    } finally {
+      consoleError.mockRestore();
+      consoleWarn.mockRestore();
+      consoleLog.mockRestore();
+    }
+  });
+
+  it('exposes only sanitized Authentication-Results headers and discards all other headers', async () => {
+    const email = htmlEmail('<p>Body</p>', [
+      { name: 'Received', value: 'from relay.example.net by mx.example.org' },
+      { name: 'X-Custom', value: 'internal-only-value' },
+      { name: 'DKIM-Signature', value: 'v=1; a=rsa-sha256; d=example.com; b=sig' },
+      { name: 'Return-Path', value: '<bounce@example.com>' },
+      { name: 'ARC-Authentication-Results', value: 'i=1; mx.example.org; spf=pass' },
+      {
+        name: 'Authentication-Results',
+        value:
+          'mx.example.org;\r\n\tspf=pa' +
+          ch(0x202e) +
+          'ss smtp.mailfrom=example.com;' +
+          ch(0x200b) +
+          ' dkim=pass',
+      },
+      {
+        name: 'AUTHENTICATION-RESULTS',
+        value: 'mx2.example.org; dmarc=pass action=none header.from=example.com',
+      },
+    ]);
+    const { handler } = makeHandler(async () => email);
+
+    const r = await handler.handleGetEmailText({ emailId: 'msg-1' });
+    expect(r.isError).toBeFalsy();
+    const payload = JSON.parse(r.content[0].text);
+    expect(payload.authenticationResults).toEqual([
+      'mx.example.org; spf=pass smtp.mailfrom=example.com; dkim=pass',
+      'mx2.example.org; dmarc=pass action=none header.from=example.com',
+    ]);
+    expect(r.content[0].text).not.toContain('relay.example.net');
+    expect(r.content[0].text).not.toContain('internal-only-value');
+    expect(r.content[0].text).not.toContain('rsa-sha256');
+    expect(r.content[0].text).not.toContain('bounce@example.com');
+    expect(r.content[0].text).not.toContain('i=1;');
+  });
+
+  it('does not leak header content when extracting internetMessageHeaders fails', async () => {
+    const email: any = htmlEmail('<p>Body</p>');
+    Object.defineProperty(email, 'internetMessageHeaders', {
+      get() {
+        throw new Error(`boom ${SECRET_HEADER}`);
+      },
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { handler } = makeHandler(async () => email);
+      const r = await handler.handleGetEmailText({ emailId: 'msg-1' });
+      expect(r.isError).toBe(true);
+      expect(JSON.stringify(r)).not.toContain(SECRET_HEADER);
+      for (const spy of [consoleError, consoleWarn, consoleLog]) {
+        expect(JSON.stringify(spy.mock.calls)).not.toContain(SECRET_HEADER);
       }
     } finally {
       consoleError.mockRestore();

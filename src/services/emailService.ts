@@ -38,6 +38,10 @@ export interface EmailListOptions {
   folder?: string;
 }
 
+export interface GetEmailByIdOptions {
+  includeInternetMessageHeaders?: boolean;
+}
+
 export interface AdvancedSearchOptions {
   query?: string;
   sender?: string;
@@ -395,7 +399,7 @@ export class EmailService {
     return response.value ?? [];
   }
 
-  async getEmailById(emailId: string): Promise<Message> {
+  async getEmailById(emailId: string, options: GetEmailByIdOptions = {}): Promise<Message> {
     try {
       const userEmail = this.targetUserEmail || 'me';
       const apiPath =
@@ -403,10 +407,12 @@ export class EmailService {
           ? `/me/messages/${encodeGraphSegment(emailId)}`
           : `/users/${userEmail}/messages/${encodeGraphSegment(emailId)}`;
 
-      const email = await this.client
-        .api(apiPath)
-        .select('id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments')
-        .get();
+      const selectFields =
+        options.includeInternetMessageHeaders === true
+          ? 'id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments,internetMessageHeaders'
+          : 'id,subject,from,receivedDateTime,isRead,hasAttachments,body,attachments';
+
+      const email = await this.client.api(apiPath).select(selectFields).get();
 
       return email;
     } catch (error) {
