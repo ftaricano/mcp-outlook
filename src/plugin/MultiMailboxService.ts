@@ -3,6 +3,7 @@ import {
   ReplyDraftBodyError,
   ReplyDraftCleanupError,
   ReplyDraftIncompleteError,
+  ReplyDraftNotConfirmedError,
 } from '../services/emailService.js';
 import type { Message } from '@microsoft/microsoft-graph-types';
 import type { AdvancedSearchOptions, EmailService } from '../services/emailService.js';
@@ -1819,7 +1820,8 @@ export class MultiMailboxService {
       if (
         error instanceof ReplyDraftBodyError ||
         error instanceof ReplyDraftIncompleteError ||
-        error instanceof ReplyDraftCleanupError
+        error instanceof ReplyDraftCleanupError ||
+        error instanceof ReplyDraftNotConfirmedError
       ) {
         throw error;
       }

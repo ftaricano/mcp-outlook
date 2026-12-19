@@ -38,6 +38,10 @@ export async function installationCapabilities(repoRoot, cli) {
   const { DRAFT_RECIPIENT_POLICY_CAPABILITY } = await import(
     pathToFileURL(resolve(root, 'dist/security/senderPolicy.js')).href
   );
+  // The enforcing file carries its own copy, so a mixed build is not reported as supported.
+  const { DRAFT_RECIPIENT_POLICY_ENFORCED } = await import(
+    pathToFileURL(resolve(root, 'dist/services/emailService.js')).href
+  );
   const packagePath = resolve(root, 'package.json');
   const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
   const require = createRequire(packagePath);
@@ -66,7 +70,8 @@ export async function installationCapabilities(repoRoot, cli) {
     send_email: { noRetry: true, attemptLimit: 1, maxRetries: 0, maxRedirects: 0 },
     // Absent on builds that ignore OUTLOOK_DRAFT_RECIPIENT_DOMAINS / OUTLOOK_DRAFT_DENY_BCC.
     draftRecipientPolicy:
-      DRAFT_RECIPIENT_POLICY_CAPABILITY === 'draft-recipient-policy-v1'
+      DRAFT_RECIPIENT_POLICY_CAPABILITY === 'draft-recipient-policy-v1' &&
+      DRAFT_RECIPIENT_POLICY_ENFORCED === DRAFT_RECIPIENT_POLICY_CAPABILITY
         ? {
             supported: true,
             marker: DRAFT_RECIPIENT_POLICY_CAPABILITY,

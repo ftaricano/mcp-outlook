@@ -20,6 +20,14 @@ import {
   RecipientNotAllowedError,
   SenderPolicy,
 } from '../security/senderPolicy.js';
+
+/**
+ * Same marker as `DRAFT_RECIPIENT_POLICY_CAPABILITY`, as its own literal next to
+ * the code that enforces it: a mixed build (new senderPolicy, old emailService)
+ * lacks this one, so it is not reported — nor accepted by a pinned launcher —
+ * as supported.
+ */
+export const DRAFT_RECIPIENT_POLICY_ENFORCED = 'draft-recipient-policy-v1';
 import {
   buildSenderContainsFilter,
   buildSenderExactFilter,
@@ -125,6 +133,26 @@ export class ReplyDraftCleanupError extends Error {
         `Apague-o na pasta Rascunhos antes de qualquer envio. Causa: ${reason}`
     );
     this.name = 'ReplyDraftCleanupError';
+  }
+}
+
+/**
+ * The draft recipient policy could not confirm that the item Graph returned is
+ * a new draft created by this call — it may be the original message, or an
+ * item that was already sent. Nothing was deleted, and the operator must NOT
+ * delete it blindly either.
+ */
+export class ReplyDraftNotConfirmedError extends Error {
+  constructor(
+    readonly itemId: string,
+    reason: string
+  ) {
+    super(
+      `Rascunho de resposta não confirmado; nada foi apagado (item ${itemId}). ` +
+        `Não apague esse item sem conferir: pode ser a mensagem original ou um item já enviado. ` +
+        `Causa: ${reason}`
+    );
+    this.name = 'ReplyDraftNotConfirmedError';
   }
 }
 
@@ -1066,9 +1094,9 @@ export class EmailService {
     draftId: string
   ): Promise<void> {
     if (draftId === emailId || draft.isDraft !== true) {
-      throw new ReplyDraftCleanupError(
+      throw new ReplyDraftNotConfirmedError(
         draftId,
-        'o Graph não devolveu um rascunho novo; nada foi validado nem apagado'
+        'o Graph não devolveu um rascunho novo; os destinatários não foram validados'
       );
     }
     const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
@@ -1076,8 +1104,22 @@ export class EmailService {
       const verified = await this.client
         .api(`${draftPath}?$select=id,isDraft,toRecipients,ccRecipients,bccRecipients`)
         .get();
+      if (verified?.id === draftId && verified.isDraft === false) {
+        // It stopped being a draft (someone sent it): deleting now would
+        // remove a sent message.
+        throw new ReplyDraftNotConfirmedError(
+          draftId,
+          'o item deixou de ser rascunho antes da validação'
+        );
+      }
       if (!verified || verified.id !== draftId || verified.isDraft !== true) {
         throw new Error('o Graph não confirmou o rascunho de resposta para validação');
+      }
+      // A list Graph did not return is unknown, not empty.
+      if (
+        ![verified.toRecipients, verified.ccRecipients, verified.bccRecipients].every(Array.isArray)
+      ) {
+        throw new Error('o Graph não devolveu todos os destinatários para validação');
       }
       this.senderPolicy.assertDraftRecipients(
         extractRecipientAddressesForPolicy(verified.toRecipients),
@@ -1085,6 +1127,7 @@ export class EmailService {
         extractRecipientAddressesForPolicy(verified.bccRecipients)
       );
     } catch (error) {
+      if (error instanceof ReplyDraftNotConfirmedError) throw error;
       try {
         await this.client.api(draftPath).delete();
       } catch (cleanupError) {

@@ -516,6 +516,28 @@ describe('createOutlookPluginServer', () => {
       expect(text).not.toContain('outside.test');
     });
 
+    it('never tells the caller to delete an unconfirmed reply draft', async () => {
+      const { ReplyDraftNotConfirmedError } = await import('../../src/services/emailService.js');
+      const createReplyDraftMessage = vi.fn(async () => {
+        throw new ReplyDraftNotConfirmedError('m1', 'not a new draft for x@outside.test');
+      });
+      const { client } = await connect(
+        createServer({ allowDrafts: true }, { createReplyDraftMessage })
+      );
+
+      const refused = await client.callTool({
+        name: 'create_reply_draft',
+        arguments: { mailbox: 'finance', messageId: 'm1', body: 'hi' },
+      });
+
+      expect(refused.isError).toBe(true);
+      const text = JSON.stringify(refused.content);
+      expect(text).toContain('nothing was deleted (item m1)');
+      expect(text).toContain('Do not delete that item without checking');
+      expect(text).not.toContain('Delete it from the Drafts folder');
+      expect(text).not.toContain('outside.test');
+    });
+
     it('keeps one create_draft (the full one) when writes and drafts are both on', async () => {
       const { client } = await connect(createServer({ allowWrites: true, allowDrafts: true }));
       const names = (await client.listTools()).tools.map((tool) => tool.name);

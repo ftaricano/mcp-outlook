@@ -127,6 +127,25 @@ describe('EmailHandler.handleCreateReplyDraft — draft recipient policy', () =>
     expect(text).not.toContain('outside.test');
   });
 
+  it('reports an unconfirmed reply draft without telling anyone to delete it', async () => {
+    const { ReplyDraftNotConfirmedError } = await import('../../src/services/emailService.js');
+    const itemId = 'AAMkAGI2THVSAAA0123456789abcdefghij=';
+    const createReplyDraft = vi.fn(async () => {
+      throw new ReplyDraftNotConfirmedError(itemId, 'isDraft false for x@outside.test');
+    });
+    const handler = new EmailHandler({ createReplyDraft } as never, {} as never);
+
+    const result = await handler.handleCreateReplyDraft({ emailId: 'm-1', body: 'hi' });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ itemId, removed: false, confirmedDraft: false });
+    const text = result.content[0].text;
+    expect(text).toContain(`nada foi apagado (item ${itemId})`);
+    expect(text).toContain('Não apague esse item sem conferir');
+    expect(text).not.toContain('Apague-o');
+    expect(text).not.toContain('outside.test');
+  });
+
   it('keeps redacting every other reply-draft failure', async () => {
     const { RecipientNotAllowedError } = await import('../../src/security/senderPolicy.js');
     const createReplyDraft = vi.fn(async () => {

@@ -159,15 +159,31 @@ export class BccNotAllowedError extends Error {
 
 /**
  * Parse the draft bcc switch. Absent or empty is off (the historical
- * behaviour); `1`/`true` is on, `0`/`false` is off, anything else is an
- * operator mistake and fails loudly rather than guessing.
+ * behaviour); `1`/`true` is on, `0`/`false` is off, anything else (including
+ * whitespace only) is an operator mistake and fails loudly rather than guessing.
  */
 export function parseDraftDenyBcc(raw: string | undefined): boolean {
-  if (raw === undefined) return false;
+  // Same absent/empty distinction as the allowlists: an empty string is how a
+  // shell exports "unset", but whitespace is something the operator typed, and
+  // a switch that looks set must not turn the gate off in silence.
+  if (raw === undefined || raw === '') return false;
   const value = raw.trim().toLowerCase();
-  if (value === '' || value === '0' || value === 'false') return false;
+  if (value === '0' || value === 'false') return false;
   if (value === '1' || value === 'true') return true;
   throw new SenderPolicyError('OUTLOOK_DRAFT_DENY_BCC must be 1, true, 0 or false');
+}
+
+/**
+ * A local part that can carry another destination is refused while a domain
+ * allowlist is on: `%` (percent-hack source routing), `IMCEA…` (Exchange
+ * encapsulation of a foreign address) and any non-ASCII character. Each of
+ * these can make an address *look* like it belongs to an allowed domain while
+ * the mail system resolves it elsewhere.
+ */
+function isPlainLocalPart(localPart: string): boolean {
+  if (localPart.startsWith('imcea')) return false;
+  if (localPart.includes('%')) return false;
+  return /^[\x21-\x7e]+$/.test(localPart);
 }
 
 function assertDomains(
@@ -183,6 +199,7 @@ function assertDomains(
     const trimmed = address.trim().toLowerCase();
     const at = trimmed.indexOf('@');
     if (at <= 0 || at !== trimmed.lastIndexOf('@')) return true;
+    if (!isPlainLocalPart(trimmed.slice(0, at))) return true;
     const domain = trimmed.slice(at + 1);
     return !allowedDomains.includes(domain);
   });

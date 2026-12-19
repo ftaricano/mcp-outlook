@@ -7,7 +7,12 @@ import {
   SenderPolicy,
   SenderPolicyError,
 } from '../../src/security/senderPolicy.js';
-import { EmailService, ReplyDraftCleanupError } from '../../src/services/emailService.js';
+import {
+  DRAFT_RECIPIENT_POLICY_ENFORCED,
+  EmailService,
+  ReplyDraftCleanupError,
+  ReplyDraftNotConfirmedError,
+} from '../../src/services/emailService.js';
 import { loadEnv } from '../../src/config/env.js';
 
 interface Call {
@@ -84,8 +89,9 @@ const NEVER_SENDS = /\/(send|sendMail|reply|replyAll|forward)$/;
 const DOMAINS = 'example.com,partner.example.net';
 
 describe('SenderPolicy draft gate configuration', () => {
-  it('exposes the build marker the launcher checks for', () => {
+  it('exposes the build marker the launcher checks for, in both built files', () => {
     expect(DRAFT_RECIPIENT_POLICY_CAPABILITY).toBe('draft-recipient-policy-v1');
+    expect(DRAFT_RECIPIENT_POLICY_ENFORCED).toBe(DRAFT_RECIPIENT_POLICY_CAPABILITY);
   });
 
   it.each([
@@ -100,9 +106,12 @@ describe('SenderPolicy draft gate configuration', () => {
     expect(parseDraftDenyBcc(raw)).toBe(expected);
   });
 
-  it.each(['yes', 'on', '2', 'deny'])('refuses an unknown bcc switch %j', (raw) => {
-    expect(() => parseDraftDenyBcc(raw)).toThrow(SenderPolicyError);
-  });
+  it.each(['yes', 'on', '2', 'deny', ' ', '   ', '\t'])(
+    'refuses an unknown bcc switch %j',
+    (raw) => {
+      expect(() => parseDraftDenyBcc(raw)).toThrow(SenderPolicyError);
+    }
+  );
 
   it('is inactive when neither variable is set', () => {
     expect(new SenderPolicy({}, {}).restrictsDrafts).toBe(false);
@@ -144,6 +153,10 @@ describe('SenderPolicy draft gate configuration', () => {
     expect(() => loadEnv({ ...base, OUTLOOK_DRAFT_DENY_BCC: 'yes' })).toThrow(
       /OUTLOOK_DRAFT_DENY_BCC/
     );
+    expect(() => loadEnv({ ...base, OUTLOOK_DRAFT_DENY_BCC: '  ' })).toThrow(
+      /OUTLOOK_DRAFT_DENY_BCC/
+    );
+    expect(() => loadEnv({ ...base, OUTLOOK_DRAFT_DENY_BCC: '' })).not.toThrow();
     expect(() =>
       loadEnv({ ...base, OUTLOOK_DRAFT_RECIPIENT_DOMAINS: DOMAINS, OUTLOOK_DRAFT_DENY_BCC: '1' })
     ).not.toThrow();
@@ -324,11 +337,38 @@ describe('EmailService.createReplyDraft with the draft recipient policy', () => 
       { draftRecipientDomains: DOMAINS },
       { created: replyDraft(overrides) }
     );
-    await expect(service.createReplyDraft('message-1', '<p>hi</p>')).rejects.toBeInstanceOf(
-      ReplyDraftCleanupError
-    );
+    const refusal = service.createReplyDraft('message-1', '<p>hi</p>');
+    await expect(refusal).rejects.toBeInstanceOf(ReplyDraftNotConfirmedError);
+    // No instruction to delete: the item may be the original message.
+    await expect(refusal).rejects.toThrow(/nada foi apagado/);
+    await expect(refusal).rejects.not.toThrow(/Apague-o/);
     expect(calls.map((call) => call.method)).toEqual(['post']);
   });
+
+  it('never deletes an item that stopped being a draft before the read-back', async () => {
+    const { service, calls } = makeService(
+      { draftRecipientDomains: DOMAINS },
+      { created: replyDraft(), readBack: replyDraft({ isDraft: false }) }
+    );
+    await expect(service.createReplyDraft('message-1', '<p>hi</p>')).rejects.toBeInstanceOf(
+      ReplyDraftNotConfirmedError
+    );
+    expect(calls.map((call) => call.method)).toEqual(['post', 'get']);
+  });
+
+  it.each(['toRecipients', 'ccRecipients', 'bccRecipients'])(
+    'refuses and deletes when the read-back omits %s',
+    async (field) => {
+      const { service, calls } = makeService(
+        { draftDenyBcc: '1' },
+        { created: replyDraft(), readBack: replyDraft({ [field]: undefined }) }
+      );
+      await expect(service.createReplyDraft('message-1', '<p>hi</p>')).rejects.toThrow(
+        /rascunho removido sem validar/
+      );
+      expect(calls.map((call) => call.method)).toEqual(['post', 'get', 'delete']);
+    }
+  );
 
   it('deletes only the id it created when the read-back names another message', async () => {
     const { service, calls } = makeService(
@@ -342,5 +382,41 @@ describe('EmailService.createReplyDraft with the draft recipient policy', () => 
     expect(calls.filter((call) => call.method === 'delete')).toEqual([
       { method: 'delete', path: '/users/shared@example.com/messages/draft-1' },
     ]);
+  });
+});
+
+describe('recipient local-part hardening (shared by the send and draft gates)', () => {
+  const SUSPICIOUS = [
+    'outside%evil.test@example.com',
+    'IMCEASMTP-x+40evil+2Etest@example.com',
+    'imceaex-_o=org@example.com',
+    'jos\u00e9@example.com',
+    'a\u200bb@example.com',
+  ];
+
+  it.each(SUSPICIOUS)('refuses %j on the draft gate', (address) => {
+    const policy = new SenderPolicy({ draftRecipientDomains: 'example.com' }, {});
+    expect(() => policy.assertDraftRecipients([address], [], [])).toThrow(RecipientNotAllowedError);
+  });
+
+  it.each(SUSPICIOUS)('refuses %j on the send gate', (address) => {
+    const policy = new SenderPolicy({ allowedRecipientDomains: 'example.com' }, {});
+    expect(() => policy.assertRecipients([[address]])).toThrow(RecipientNotAllowedError);
+  });
+
+  it('still accepts ordinary local parts', () => {
+    const policy = new SenderPolicy(
+      { allowedRecipientDomains: 'example.com', draftRecipientDomains: 'example.com' },
+      {}
+    );
+    const plain = ['first.last+tag@example.com', "o'brien@example.com", 'a_b-c@example.com'];
+    expect(() => policy.assertRecipients([plain])).not.toThrow();
+    expect(() => policy.assertDraftRecipients(plain, [], [])).not.toThrow();
+  });
+
+  it('changes nothing without an allowlist', () => {
+    const policy = new SenderPolicy({}, {});
+    expect(() => policy.assertRecipients([SUSPICIOUS])).not.toThrow();
+    expect(() => policy.assertDraftRecipients(SUSPICIOUS, [], [])).not.toThrow();
   });
 });
