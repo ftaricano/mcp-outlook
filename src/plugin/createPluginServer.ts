@@ -3,7 +3,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PluginConfig } from './config.js';
 import { AttachmentHandoffError } from './attachmentHandoffStore.js';
 import { AttachmentContentError } from './MultiMailboxService.js';
-import { ReplyDraftBodyError, ReplyDraftIncompleteError } from '../services/emailService.js';
+import {
+  ReplyDraftBodyError,
+  ReplyDraftCleanupError,
+  ReplyDraftIncompleteError,
+  ReplyDraftNotConfirmedError,
+} from '../services/emailService.js';
 import type {
   AttachmentEvidenceResult,
   InvestigateDocumentsResult,
@@ -1092,6 +1097,18 @@ export function createOutlookPluginServer(
             return toolError(
               `A reply draft was created WITHOUT the new text (draftId ${error.draftId}). ` +
                 'Check the Drafts folder before retrying.'
+            );
+          }
+          if (error instanceof ReplyDraftCleanupError) {
+            return toolError(
+              `A reply draft refused by the draft recipient policy could NOT be removed (draftId ${error.draftId}). ` +
+                'Delete it from the Drafts folder before anyone sends it.'
+            );
+          }
+          if (error instanceof ReplyDraftNotConfirmedError) {
+            return toolError(
+              `Graph did not confirm a new reply draft; nothing was deleted (item ${error.itemId}). ` +
+                'Do not delete that item without checking: it may be the original message or an item already sent.'
             );
           }
           return toolError('Reply draft creation failed or the mailbox alias is not allowed.');

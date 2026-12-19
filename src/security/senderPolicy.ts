@@ -113,7 +113,10 @@ const DOMAIN_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z
  * conservative reading, and the one that matters: an attacker who can create a
  * subdomain under a listed domain should not thereby become a valid recipient.
  */
-export function parseAllowedRecipientDomains(raw: string | undefined): readonly string[] {
+export function parseAllowedRecipientDomains(
+  raw: string | undefined,
+  name = 'OUTLOOK_ALLOWED_RECIPIENT_DOMAINS'
+): readonly string[] {
   if (raw === undefined) return Object.freeze([]);
 
   const entries = raw
@@ -124,30 +127,100 @@ export function parseAllowedRecipientDomains(raw: string | undefined): readonly 
   if (entries.length === 0) {
     if (raw === '') return Object.freeze([]);
     throw new SenderPolicyError(
-      'OUTLOOK_ALLOWED_RECIPIENT_DOMAINS is set but contains no domains; unset it to allow every recipient'
+      `${name} is set but contains no domains; unset it to allow every recipient`
     );
   }
 
   const invalid = entries.filter((entry) => !DOMAIN_PATTERN.test(entry)).length;
   if (invalid > 0) {
     throw new SenderPolicyError(
-      `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS must be a comma-separated list of domains; ${invalid} entry/entries are not valid domains`
+      `${name} must be a comma-separated list of domains; ${invalid} entry/entries are not valid domains`
     );
   }
 
   return Object.freeze([...new Set(entries)]);
 }
 
+/**
+ * Build marker for the draft recipient gate. A launcher that pins this
+ * installation and sets `OUTLOOK_DRAFT_RECIPIENT_DOMAINS` /
+ * `OUTLOOK_DRAFT_DENY_BCC` can check the built file for this exact string and
+ * refuse to run an older build that would silently ignore both variables.
+ */
+export const DRAFT_RECIPIENT_POLICY_CAPABILITY = 'draft-recipient-policy-v1';
+
+export class BccNotAllowedError extends Error {
+  // Names no variable, for the same redaction reason as SenderNotAllowedError.
+  constructor(public readonly count: number) {
+    super(`Bcc not allowed: ${count} bcc address(es) refused by the draft recipient policy`);
+    this.name = 'BccNotAllowedError';
+  }
+}
+
+/**
+ * Parse the draft bcc switch. Absent or empty is off (the historical
+ * behaviour); `1`/`true` is on, `0`/`false` is off, anything else (including
+ * whitespace only) is an operator mistake and fails loudly rather than guessing.
+ */
+export function parseDraftDenyBcc(raw: string | undefined): boolean {
+  // Same absent/empty distinction as the allowlists: an empty string is how a
+  // shell exports "unset", but whitespace is something the operator typed, and
+  // a switch that looks set must not turn the gate off in silence.
+  if (raw === undefined || raw === '') return false;
+  const value = raw.trim().toLowerCase();
+  if (value === '0' || value === 'false') return false;
+  if (value === '1' || value === 'true') return true;
+  throw new SenderPolicyError('OUTLOOK_DRAFT_DENY_BCC must be 1, true, 0 or false');
+}
+
+/**
+ * A local part that can carry another destination is refused while a domain
+ * allowlist is on: `%` (percent-hack source routing), `IMCEA…` (Exchange
+ * encapsulation of a foreign address) and any non-ASCII character. Each of
+ * these can make an address *look* like it belongs to an allowed domain while
+ * the mail system resolves it elsewhere.
+ */
+function isPlainLocalPart(localPart: string): boolean {
+  if (localPart.startsWith('imcea')) return false;
+  if (localPart.includes('%')) return false;
+  return /^[\x21-\x7e]+$/.test(localPart);
+}
+
+function assertDomains(
+  allowedDomains: readonly string[],
+  recipients: readonly (readonly string[] | undefined)[]
+): void {
+  if (allowedDomains.length === 0) return;
+
+  const addresses = recipients.flatMap((group) => group ?? []);
+  if (addresses.length === 0) throw new RecipientNotAllowedError(0);
+
+  const rejected = addresses.filter((address) => {
+    const trimmed = address.trim().toLowerCase();
+    const at = trimmed.indexOf('@');
+    if (at <= 0 || at !== trimmed.lastIndexOf('@')) return true;
+    if (!isPlainLocalPart(trimmed.slice(0, at))) return true;
+    const domain = trimmed.slice(at + 1);
+    return !allowedDomains.includes(domain);
+  });
+
+  if (rejected.length > 0) throw new RecipientNotAllowedError(rejected.length);
+}
+
 export interface SenderPolicyOptions {
   readonly sendFrom?: string;
   readonly allowedSenders?: string;
   readonly allowedRecipientDomains?: string;
+  readonly draftRecipientDomains?: string;
+  readonly draftDenyBcc?: string;
 }
 
 export class SenderPolicy {
   private readonly sendFrom: string | undefined;
   private readonly allowed: readonly string[];
   private readonly allowedRecipientDomains: readonly string[];
+  private readonly draftRecipientDomains: readonly string[];
+  private readonly draftDenyBcc: boolean;
 
   constructor(options: SenderPolicyOptions = {}, source: NodeJS.ProcessEnv = process.env) {
     const sendFrom = (options.sendFrom ?? source.OUTLOOK_SEND_FROM)?.trim();
@@ -160,6 +233,11 @@ export class SenderPolicy {
     this.allowedRecipientDomains = parseAllowedRecipientDomains(
       options.allowedRecipientDomains ?? source.OUTLOOK_ALLOWED_RECIPIENT_DOMAINS
     );
+    this.draftRecipientDomains = parseAllowedRecipientDomains(
+      options.draftRecipientDomains ?? source.OUTLOOK_DRAFT_RECIPIENT_DOMAINS,
+      'OUTLOOK_DRAFT_RECIPIENT_DOMAINS'
+    );
+    this.draftDenyBcc = parseDraftDenyBcc(options.draftDenyBcc ?? source.OUTLOOK_DRAFT_DENY_BCC);
     Object.freeze(this);
   }
 
@@ -169,6 +247,11 @@ export class SenderPolicy {
 
   get restrictsRecipients(): boolean {
     return this.allowedRecipientDomains.length > 0;
+  }
+
+  /** True when either draft gate is on; reply drafts then read back and validate. */
+  get restrictsDrafts(): boolean {
+    return this.draftRecipientDomains.length > 0 || this.draftDenyBcc;
   }
 
   /**
@@ -181,20 +264,30 @@ export class SenderPolicy {
    * would reach for.
    */
   assertRecipients(recipients: readonly (readonly string[] | undefined)[]): void {
-    if (this.allowedRecipientDomains.length === 0) return;
+    assertDomains(this.allowedRecipientDomains, recipients);
+  }
 
-    const addresses = recipients.flatMap((group) => group ?? []);
-    if (addresses.length === 0) throw new RecipientNotAllowedError(0);
-
-    const rejected = addresses.filter((address) => {
-      const trimmed = address.trim().toLowerCase();
-      const at = trimmed.indexOf('@');
-      if (at <= 0 || at !== trimmed.lastIndexOf('@')) return true;
-      const domain = trimmed.slice(at + 1);
-      return !this.allowedRecipientDomains.includes(domain);
-    });
-
-    if (rejected.length > 0) throw new RecipientNotAllowedError(rejected.length);
+  /**
+   * Authorize the full recipient set of a draft (`create_draft`,
+   * `create_reply_draft`).
+   *
+   * A draft never sends, but in a shared mailbox anyone with access can send
+   * it as-is, so a deployment that lets an agent stage drafts there may need
+   * the same exfiltration bound as on the send path. Both gates are opt-in and
+   * independent of the send gate: `OUTLOOK_DRAFT_RECIPIENT_DOMAINS` bounds
+   * `to`/`cc`/`bcc` by exact domain, and `OUTLOOK_DRAFT_DENY_BCC` refuses any
+   * bcc at all — the class a reviewer skimming the draft is least likely to see.
+   * With neither set this is a no-op, the historical behaviour.
+   */
+  assertDraftRecipients(
+    to: readonly string[] | undefined,
+    cc: readonly string[] | undefined,
+    bcc: readonly string[] | undefined
+  ): void {
+    if (this.draftDenyBcc && bcc && bcc.length > 0) {
+      throw new BccNotAllowedError(bcc.length);
+    }
+    assertDomains(this.draftRecipientDomains, [to, cc, bcc]);
   }
 
   /**

@@ -1,5 +1,6 @@
 import { BaseHandler, HandlerResult } from './BaseHandler.js';
 import { AttachmentValidator } from '../utils/attachmentValidator.js';
+import { ReplyDraftCleanupError, ReplyDraftNotConfirmedError } from '../services/emailService.js';
 import {
   extractAuthenticationResults,
   PLAIN_TEXT_DEFAULT_MAX_BYTES,
@@ -259,6 +260,23 @@ export class EmailHandler extends BaseHandler {
         }
       );
     } catch (error) {
+      // Not redacted: the id is the one thing the operator needs to remove the
+      // draft by hand, and the cause stays out of the text.
+      if (error instanceof ReplyDraftCleanupError) {
+        return this.formatStructuredError(
+          `❌ Erro ao criar rascunho de resposta: rascunho não aprovado pela política de ` +
+            `destinatários e NÃO removido (id ${error.draftId}). Apague-o na pasta Rascunhos.`,
+          { draftId: error.draftId, removed: false }
+        );
+      }
+      if (error instanceof ReplyDraftNotConfirmedError) {
+        return this.formatStructuredError(
+          `❌ Erro ao criar rascunho de resposta: o Graph não confirmou um rascunho novo e nada ` +
+            `foi apagado (item ${error.itemId}). Não apague esse item sem conferir: pode ser a ` +
+            `mensagem original ou um item já enviado.`,
+          { itemId: error.itemId, removed: false, confirmedDraft: false }
+        );
+      }
       return this.formatError('Erro ao criar rascunho de resposta', error);
     }
   }

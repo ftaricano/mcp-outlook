@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt-in draft recipient gate for `create_draft` and `create_reply_draft` (original server and
+  plugin): `OUTLOOK_DRAFT_RECIPIENT_DOMAINS` bounds `to`/`cc`/`bcc` by exact domain and
+  `OUTLOOK_DRAFT_DENY_BCC=1` refuses any bcc. `create_draft` is checked before Graph is called;
+  `create_reply_draft` reads the new draft back, validates the inherited recipients, and deletes
+  exactly that draft on refusal (`ReplyDraftCleanupError` names the id if the delete fails). If
+  Graph does not confirm a new draft (the original message id, an item that is not a draft, or one
+  that stopped being a draft before the read-back), nothing is deleted and
+  `ReplyDraftNotConfirmedError` names the item without asking anyone to delete it. A read-back
+  missing a recipient list is refused, not read as empty. `OUTLOOK_DRAFT_DENY_BCC` set to
+  whitespace only fails startup. Both unset keeps the historical, unrestricted behaviour. `capabilities --output=json` reports
+  `draftRecipientPolicy`, and the built `dist/security/senderPolicy.js` carries the marker
+  `draft-recipient-policy-v1` so a pinned launcher can refuse an older build; `emailService.js`
+  carries its own copy, so a mixed build is not reported as supported.
+
+### Changed
+
+- **Recipient domain allowlists are stricter on the local part.** While
+  `OUTLOOK_ALLOWED_RECIPIENT_DOMAINS` (send) or `OUTLOOK_DRAFT_RECIPIENT_DOMAINS` (drafts) is set,
+  an address whose local part contains `%`, starts with `IMCEA` (case-insensitive) or has any
+  non-ASCII character is refused even when its domain is allowed: each can encapsulate or route to
+  another destination. Without the variables nothing changes.
 - `get_email_text` now also returns `authenticationResults: string[]` (`[]` when absent), selecting
   only `Authentication-Results` headers from Graph's `internetMessageHeaders` (same `Mail.Read`
   scope; all other headers are discarded), sanitized in linear time and bounded to at most 5

@@ -69,6 +69,7 @@ class EmailMCPServer {
       context: {
         outboundAllowlist: senderPolicy.restricted ? 'active' : 'inactive',
         recipientAllowlist: senderPolicy.restrictsRecipients ? 'active' : 'inactive',
+        draftRecipientPolicy: senderPolicy.restrictsDrafts ? 'active' : 'inactive',
       },
     });
 

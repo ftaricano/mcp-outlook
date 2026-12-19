@@ -15,7 +15,19 @@ import { CacheManager } from './cacheManager.js';
 import { GraphOptimizer } from './graphOptimizer.js';
 import { ParallelProcessor } from './parallelProcessor.js';
 import { PathGuard } from '../security/pathGuard.js';
-import { RecipientNotAllowedError, SenderPolicy } from '../security/senderPolicy.js';
+import {
+  BccNotAllowedError,
+  RecipientNotAllowedError,
+  SenderPolicy,
+} from '../security/senderPolicy.js';
+
+/**
+ * Same marker as `DRAFT_RECIPIENT_POLICY_CAPABILITY`, as its own literal next to
+ * the code that enforces it: a mixed build (new senderPolicy, old emailService)
+ * lacks this one, so it is not reported — nor accepted by a pinned launcher —
+ * as supported.
+ */
+export const DRAFT_RECIPIENT_POLICY_ENFORCED = 'draft-recipient-policy-v1';
 import {
   buildSenderContainsFilter,
   buildSenderExactFilter,
@@ -103,6 +115,44 @@ export class ReplyDraftIncompleteError extends Error {
         `Confira a pasta Rascunhos antes de tentar de novo. Causa: ${reason}`
     );
     this.name = 'ReplyDraftIncompleteError';
+  }
+}
+
+/**
+ * A reply draft refused by the draft recipient policy could not be removed (or
+ * could not be confirmed as the draft this call created), so it may still be
+ * in the mailbox. Carries the id so the operator can find and delete it.
+ */
+export class ReplyDraftCleanupError extends Error {
+  constructor(
+    readonly draftId: string,
+    reason: string
+  ) {
+    super(
+      `Rascunho de resposta não aprovado pela política de destinatários e NÃO removido (id ${draftId}). ` +
+        `Apague-o na pasta Rascunhos antes de qualquer envio. Causa: ${reason}`
+    );
+    this.name = 'ReplyDraftCleanupError';
+  }
+}
+
+/**
+ * The draft recipient policy could not confirm that the item Graph returned is
+ * a new draft created by this call — it may be the original message, or an
+ * item that was already sent. Nothing was deleted, and the operator must NOT
+ * delete it blindly either.
+ */
+export class ReplyDraftNotConfirmedError extends Error {
+  constructor(
+    readonly itemId: string,
+    reason: string
+  ) {
+    super(
+      `Rascunho de resposta não confirmado; nada foi apagado (item ${itemId}). ` +
+        `Não apague esse item sem conferir: pode ser a mensagem original ou um item já enviado. ` +
+        `Causa: ${reason}`
+    );
+    this.name = 'ReplyDraftNotConfirmedError';
   }
 }
 
@@ -836,6 +886,9 @@ export class EmailService {
     webLink?: string;
     attachmentsCount: number;
   }> {
+    // Outside the try: the catch below rewrites errors, and a refusal must
+    // reach the caller as a refusal, before Graph is ever called.
+    this.senderPolicy.assertDraftRecipients(to, cc, bcc);
     try {
       const userEmail = this.targetUserEmail || 'me';
       const apiPath = userEmail === 'me' ? '/me/messages' : `/users/${userEmail}/messages`;
@@ -937,9 +990,16 @@ export class EmailService {
    * `createReply` request. `comment`/`message.body` are not used: the docs do
    * not say the latter keeps the history, so the new text is PATCHed in above it.
    *
-   * Like `createDraft`, this sits outside the sender and recipient gates. The
-   * recipients come from the original message, so they are returned for the
-   * caller to show before a person sends.
+   * Like `createDraft`, this sits outside the sender and send-recipient gates.
+   * The recipients come from the original message, so they are returned for
+   * the caller to show before a person sends.
+   *
+   * When the draft recipient policy is on (`restrictsDrafts`), the recipients
+   * Graph copied from the original message cannot be checked before the draft
+   * exists. So the draft is read back and validated right after creation, and
+   * a refused draft is deleted — only the id this call created — before the
+   * error is thrown. If that delete fails, `ReplyDraftCleanupError` names the
+   * id so it can be removed by hand.
    */
   async createReplyDraft(
     emailId: string,
@@ -972,6 +1032,10 @@ export class EmailService {
     const draftId = draft?.id;
     if (!draftId) {
       throw new Error('Falha ao criar rascunho de resposta: o Graph não devolveu o id');
+    }
+
+    if (this.senderPolicy.restrictsDrafts) {
+      await this.assertReplyDraftRecipients(root, emailId, draft, draftId);
     }
 
     try {
@@ -1015,6 +1079,72 @@ export class EmailService {
       to: addresses(draft.toRecipients),
       cc: addresses(draft.ccRecipients),
     };
+  }
+
+  /**
+   * Validate a freshly created reply draft against the draft recipient policy.
+   * On refusal (or when the recipients cannot be read back), delete exactly the
+   * draft this call created and rethrow; never delete anything that is not
+   * provably that new draft.
+   */
+  private async assertReplyDraftRecipients(
+    root: string,
+    emailId: string,
+    draft: Message,
+    draftId: string
+  ): Promise<void> {
+    if (draftId === emailId || draft.isDraft !== true) {
+      throw new ReplyDraftNotConfirmedError(
+        draftId,
+        'o Graph não devolveu um rascunho novo; os destinatários não foram validados'
+      );
+    }
+    const draftPath = `${root}/${encodeGraphSegment(draftId)}`;
+    try {
+      const verified = await this.client
+        .api(`${draftPath}?$select=id,isDraft,toRecipients,ccRecipients,bccRecipients`)
+        .get();
+      if (verified?.id === draftId && verified.isDraft === false) {
+        // It stopped being a draft (someone sent it): deleting now would
+        // remove a sent message.
+        throw new ReplyDraftNotConfirmedError(
+          draftId,
+          'o item deixou de ser rascunho antes da validação'
+        );
+      }
+      if (!verified || verified.id !== draftId || verified.isDraft !== true) {
+        throw new Error('o Graph não confirmou o rascunho de resposta para validação');
+      }
+      // A list Graph did not return is unknown, not empty.
+      if (
+        ![verified.toRecipients, verified.ccRecipients, verified.bccRecipients].every(Array.isArray)
+      ) {
+        throw new Error('o Graph não devolveu todos os destinatários para validação');
+      }
+      this.senderPolicy.assertDraftRecipients(
+        extractRecipientAddressesForPolicy(verified.toRecipients),
+        extractRecipientAddressesForPolicy(verified.ccRecipients),
+        extractRecipientAddressesForPolicy(verified.bccRecipients)
+      );
+    } catch (error) {
+      if (error instanceof ReplyDraftNotConfirmedError) throw error;
+      try {
+        await this.client.api(draftPath).delete();
+      } catch (cleanupError) {
+        throw new ReplyDraftCleanupError(
+          draftId,
+          cleanupError instanceof Error ? cleanupError.message : 'Erro desconhecido'
+        );
+      }
+      if (error instanceof RecipientNotAllowedError || error instanceof BccNotAllowedError) {
+        throw error;
+      }
+      throw new Error(
+        `Falha ao criar rascunho de resposta: rascunho removido sem validar os destinatários (${
+          error instanceof Error ? error.message : 'Erro desconhecido'
+        })`
+      );
+    }
   }
 
   private async replyToEmailValidated(

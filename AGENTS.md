@@ -138,7 +138,16 @@ These are enforced by CI or by design. Don't regress them.
     only if every recipient passes — otherwise it deletes the draft without sending and throws
     `RecipientNotAllowedError(count)` without citing addresses.
     `create_draft` and `create_reply_draft` are deliberately outside both gates: neither sends.
-    A reply draft's recipients come from the original message, so they are returned to the caller. Any new outbound call site must pass them —
+    A reply draft's recipients come from the original message, so they are returned to the caller.
+    A separate, opt-in draft gate (`OUTLOOK_DRAFT_RECIPIENT_DOMAINS`, `OUTLOOK_DRAFT_DENY_BCC`,
+    `SenderPolicy.assertDraftRecipients`) bounds drafts for shared mailboxes: `createDraft` checks
+    before Graph, outside its `try`; `createReplyDraft` reads the new draft back and deletes only
+    that id on refusal, throwing `ReplyDraftCleanupError(draftId)` if the delete fails; when Graph
+    does not confirm a new draft (original id, not a draft, or no longer a draft on read-back) it
+    deletes nothing and throws `ReplyDraftNotConfirmedError(itemId)`, which never asks for a delete.
+    Both domain gates refuse local parts with `%`, an `IMCEA` prefix or non-ASCII characters. Unset
+    keeps drafts unrestricted. The built marker `draft-recipient-policy-v1` lets a pinned launcher refuse
+    an older build. Any new outbound call site must pass them —
     `tests/security/outboundCallSites.test.ts` fails if an outbound Graph route appears outside
     `EmailService`, or if their number changes. The plugin's `send_email` reaches the wire through
     that same `EmailService.sendEmail` (using direct `/sendMail` so `Mail.Send`-only deployments do

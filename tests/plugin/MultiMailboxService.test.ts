@@ -1808,4 +1808,28 @@ describe('MultiMailboxService.createReplyDraftMessage', () => {
       service.createReplyDraftMessage('finance', { messageId: 'm1', body: '<!--' })
     ).rejects.toThrow(ReplyDraftBodyError);
   });
+
+  it('passes a failed cleanup of a refused draft through, with its id', async () => {
+    const { ReplyDraftCleanupError } = await import('../../src/services/emailService.js');
+    const createReplyDraft = vi.fn(async () => {
+      throw new ReplyDraftCleanupError('draft-9', 'delete refused');
+    });
+    const service = new MultiMailboxService(config(), () => stubEmailService({ createReplyDraft }));
+
+    await expect(
+      service.createReplyDraftMessage('finance', { messageId: 'm1', body: 'hi' })
+    ).rejects.toMatchObject({ name: 'ReplyDraftCleanupError', draftId: 'draft-9' });
+  });
+
+  it('passes an unconfirmed reply draft through, with its id', async () => {
+    const { ReplyDraftNotConfirmedError } = await import('../../src/services/emailService.js');
+    const createReplyDraft = vi.fn(async () => {
+      throw new ReplyDraftNotConfirmedError('m1', 'not a new draft');
+    });
+    const service = new MultiMailboxService(config(), () => stubEmailService({ createReplyDraft }));
+
+    await expect(
+      service.createReplyDraftMessage('finance', { messageId: 'm1', body: 'hi' })
+    ).rejects.toMatchObject({ name: 'ReplyDraftNotConfirmedError', itemId: 'm1' });
+  });
 });
