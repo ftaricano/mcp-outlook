@@ -35,6 +35,9 @@ export async function installationCapabilities(repoRoot, cli) {
   );
   const schema = getToolSchemas().find((tool) => tool.name === 'send_email')?.inputSchema;
   if (schema?.properties?.noRetry?.type !== 'boolean') throw new Error('Unsupported send schema');
+  const { DRAFT_RECIPIENT_POLICY_CAPABILITY } = await import(
+    pathToFileURL(resolve(root, 'dist/security/senderPolicy.js')).href
+  );
   const packagePath = resolve(root, 'package.json');
   const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
   const require = createRequire(packagePath);
@@ -61,6 +64,15 @@ export async function installationCapabilities(repoRoot, cli) {
       runtimeVersion: process.version,
     },
     send_email: { noRetry: true, attemptLimit: 1, maxRetries: 0, maxRedirects: 0 },
+    // Absent on builds that ignore OUTLOOK_DRAFT_RECIPIENT_DOMAINS / OUTLOOK_DRAFT_DENY_BCC.
+    draftRecipientPolicy:
+      DRAFT_RECIPIENT_POLICY_CAPABILITY === 'draft-recipient-policy-v1'
+        ? {
+            supported: true,
+            marker: DRAFT_RECIPIENT_POLICY_CAPABILITY,
+            env: ['OUTLOOK_DRAFT_RECIPIENT_DOMAINS', 'OUTLOOK_DRAFT_DENY_BCC'],
+          }
+        : { supported: false },
     childCleanup: {
       supported: true,
       signals: ['SIGTERM', 'SIGINT'],

@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { parseAllowedRecipientDomains, parseAllowedSenders } from '../security/senderPolicy.js';
+import {
+  parseAllowedRecipientDomains,
+  parseAllowedSenders,
+  parseDraftDenyBcc,
+} from '../security/senderPolicy.js';
 
 /**
  * Environment schema. Validated once at startup so the server fails fast
@@ -57,6 +61,32 @@ const EnvSchema = z.object({
         ctx.addIssue({
           code: 'custom',
           message: error instanceof Error ? error.message : 'invalid recipient allowlist',
+        });
+      }
+    }),
+  OUTLOOK_DRAFT_RECIPIENT_DOMAINS: z
+    .string()
+    .optional()
+    .superRefine((value, ctx) => {
+      try {
+        parseAllowedRecipientDomains(value, 'OUTLOOK_DRAFT_RECIPIENT_DOMAINS');
+      } catch (error) {
+        ctx.addIssue({
+          code: 'custom',
+          message: error instanceof Error ? error.message : 'invalid draft recipient allowlist',
+        });
+      }
+    }),
+  OUTLOOK_DRAFT_DENY_BCC: z
+    .string()
+    .optional()
+    .superRefine((value, ctx) => {
+      try {
+        parseDraftDenyBcc(value);
+      } catch (error) {
+        ctx.addIssue({
+          code: 'custom',
+          message: error instanceof Error ? error.message : 'invalid draft bcc switch',
         });
       }
     }),

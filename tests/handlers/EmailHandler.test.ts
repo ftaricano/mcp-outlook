@@ -107,3 +107,37 @@ describe('EmailHandler.handleReplyToEmail', () => {
     expect(sent.content[0].text).not.toContain('undefined');
   });
 });
+
+describe('EmailHandler.handleCreateReplyDraft — draft recipient policy', () => {
+  it('names the draft id, unredacted, when a refused draft could not be removed', async () => {
+    const { ReplyDraftCleanupError } = await import('../../src/services/emailService.js');
+    const draftId = 'AAMkAGI2THVSAAA0123456789abcdefghij=';
+    const createReplyDraft = vi.fn(async () => {
+      throw new ReplyDraftCleanupError(draftId, 'delete refused for x@outside.test');
+    });
+    const handler = new EmailHandler({ createReplyDraft } as never, {} as never);
+
+    const result = await handler.handleCreateReplyDraft({ emailId: 'm-1', body: 'hi' });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ draftId, removed: false });
+    const text = result.content[0].text;
+    expect(text).toContain(`NÃO removido (id ${draftId})`);
+    // The cause (which may carry an address) stays out of the text.
+    expect(text).not.toContain('outside.test');
+  });
+
+  it('keeps redacting every other reply-draft failure', async () => {
+    const { RecipientNotAllowedError } = await import('../../src/security/senderPolicy.js');
+    const createReplyDraft = vi.fn(async () => {
+      throw new RecipientNotAllowedError(1);
+    });
+    const handler = new EmailHandler({ createReplyDraft } as never, {} as never);
+
+    const result = await handler.handleCreateReplyDraft({ emailId: 'm-1', body: 'hi' });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(result.content[0].text).toContain('outside the recipient domain allowlist');
+  });
+});

@@ -496,6 +496,26 @@ describe('createOutlookPluginServer', () => {
       expect(JSON.stringify(refused.content)).toContain('Corpo recusado');
     });
 
+    it('names the draft id when a refused reply draft could not be removed', async () => {
+      const { ReplyDraftCleanupError } = await import('../../src/services/emailService.js');
+      const createReplyDraftMessage = vi.fn(async () => {
+        throw new ReplyDraftCleanupError('draft-9', 'delete refused for x@outside.test');
+      });
+      const { client } = await connect(
+        createServer({ allowDrafts: true }, { createReplyDraftMessage })
+      );
+
+      const refused = await client.callTool({
+        name: 'create_reply_draft',
+        arguments: { mailbox: 'finance', messageId: 'm1', body: 'hi' },
+      });
+
+      expect(refused.isError).toBe(true);
+      const text = JSON.stringify(refused.content);
+      expect(text).toContain('could NOT be removed (draftId draft-9)');
+      expect(text).not.toContain('outside.test');
+    });
+
     it('keeps one create_draft (the full one) when writes and drafts are both on', async () => {
       const { client } = await connect(createServer({ allowWrites: true, allowDrafts: true }));
       const names = (await client.listTools()).tools.map((tool) => tool.name);

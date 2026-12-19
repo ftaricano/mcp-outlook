@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt-in draft recipient gate for `create_draft` and `create_reply_draft` (original server and
+  plugin): `OUTLOOK_DRAFT_RECIPIENT_DOMAINS` bounds `to`/`cc`/`bcc` by exact domain and
+  `OUTLOOK_DRAFT_DENY_BCC=1` refuses any bcc. `create_draft` is checked before Graph is called;
+  `create_reply_draft` reads the new draft back, validates the inherited recipients, and deletes
+  exactly that draft on refusal (`ReplyDraftCleanupError` names the id if the delete fails). Both
+  unset keeps the historical, unrestricted behaviour. `capabilities --output=json` reports
+  `draftRecipientPolicy`, and the built `dist/security/senderPolicy.js` carries the marker
+  `draft-recipient-policy-v1` so a pinned launcher can refuse an older build.
 - `get_email_text` now also returns `authenticationResults: string[]` (`[]` when absent), selecting
   only `Authentication-Results` headers from Graph's `internetMessageHeaders` (same `Mail.Read`
   scope; all other headers are discarded), sanitized in linear time and bounded to at most 5

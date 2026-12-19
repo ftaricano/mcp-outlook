@@ -54,6 +54,11 @@ describe('offline built-installation capabilities', () => {
       maxRetries: 0,
       maxRedirects: 0,
     });
+    expect(data.draftRecipientPolicy).toEqual({
+      supported: true,
+      marker: 'draft-recipient-policy-v1',
+      env: ['OUTLOOK_DRAFT_RECIPIENT_DOMAINS', 'OUTLOOK_DRAFT_DENY_BCC'],
+    });
     expect(data.childCleanup).toEqual({
       supported: true,
       signals: ['SIGTERM', 'SIGINT'],
